@@ -7,6 +7,7 @@
 package vm
 
 import (
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +35,16 @@ func TestAFlushPastTheFileSizeLimitRaises(t *testing.T) {
 		fsizeChild()
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAFlushPastTheFileSizeLimitRaises$")
+	args := []string{"-test.run=^TestAFlushPastTheFileSizeLimitRaises$"}
+	// Under -cover the child's counters must land where this process's do:
+	// the testing package merges every counter file in -test.gocoverdir into
+	// the profile, and the EFBIG arm of writeDirty is reached ONLY in the
+	// child on macOS (no /dev/full). Without this the coverage ratchet saw the
+	// arm as unreached (go-embedded-ruby/ruby#983's macos lane).
+	if f := flag.Lookup("test.gocoverdir"); f != nil && f.Value.String() != "" {
+		args = append(args, "-test.gocoverdir="+f.Value.String())
+	}
+	cmd := exec.Command(os.Args[0], args...)
 	cmd.Env = append(os.Environ(), fsizeChildEnv+"=1", "TMPDIR="+t.TempDir())
 	out, err := cmd.CombinedOutput()
 	if err != nil {
