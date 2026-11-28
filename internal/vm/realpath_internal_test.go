@@ -162,7 +162,7 @@ func TestRealpathSyscallErr(t *testing.T) {
 	// MRI on this host to witness what MRI prints there, so the text is asserted
 	// only where it was witnessed (MRI 4.0.5 on darwin) rather than relaxed to
 	// whatever the lane happens to return.
-	if e := realpathSyscallErr(syscall.ENOTDIR, "/p"); e.class != "Errno::ENOTDIR" {
+	if e := realpathSyscallErr(hostErrnoFor(t, "ENOTDIR"), "/p"); e.class != "Errno::ENOTDIR" {
 		t.Errorf("ENOTDIR: got class %s", e.class)
 	} else if runtime.GOOS == "darwin" && e.message != "Not a directory" {
 		t.Errorf("ENOTDIR: got message %q, want %q", e.message, "Not a directory")
