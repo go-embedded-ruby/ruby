@@ -63,5 +63,12 @@ func fsizeChild() {
 		os.Stdout.WriteString("fsize: skip setrlimit: " + err.Error() + "\n")
 		return
 	}
-	os.Stdout.WriteString("fsize: raised " + catchRaise(func() { ioFlush(o) }) + "\n")
+	got := catchRaise(func() { ioFlush(o) })
+	// Restore it before anything else writes: the child still has its own
+	// files to write on the way out (the coverage data, under -cover, which
+	// is what failed on the CI lanes while the flush had raised EFBIG).
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		os.Stdout.WriteString("fsize: restoring RLIMIT_FSIZE: " + err.Error() + "\n")
+	}
+	os.Stdout.WriteString("fsize: raised " + got + "\n")
 }
