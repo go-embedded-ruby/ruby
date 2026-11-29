@@ -116,7 +116,7 @@ func TestWave24FiberThread(t *testing.T) {
 		{`f = Fiber.new { 1 }; f.resume; p f.alive?; p f.kill.class; p f.alive?`, "false\nFiber\nfalse\n"},
 		{`f = Fiber.new { Fiber.yield }; f.resume; begin; (begin; raise "e1"; rescue => a; (begin; raise "e2"; rescue => b; f.raise(a, cause: b); end); end); rescue => e; p e.message; end`, "\"circular causes\"\n"},
 		{`e1 = nil; e3 = nil; g = Fiber.new { Fiber.yield }; g.resume; begin; raise "E1"; rescue => e1; begin; raise "E2"; rescue; begin; raise "E3"; rescue => e3; begin; g.raise(e1, cause: e3); rescue => e; p [e.class, e.message]; end; end; end; end`, "[ArgumentError, \"circular causes\"]\n"},
-		{`out = []; go = false; th = Thread.new { begin; Thread.handle_interrupt(RuntimeError => :on_blocking) { begin; Thread.pass until STATE[0]; rescue RuntimeError; out << :inner; end }; rescue RuntimeError; out << :deferred; end }`, ""},
+		{`Thread.report_on_exception = false; out = []; go = false; th = Thread.new { begin; Thread.handle_interrupt(RuntimeError => :on_blocking) { begin; Thread.pass until STATE[0]; rescue RuntimeError; out << :inner; end }; rescue RuntimeError; out << :deferred; end }`, ""},
 		{`p Thread.start { :started }.value`, ":started\n"},
 		{`p Thread.current.send(:priority=, 1)`, "1\n"},
 		{`begin; Thread.current.send(:priority=); rescue ArgumentError => e; p e.class; end`, "ArgumentError\n"},
@@ -190,9 +190,9 @@ p t.status
 
 // TestWave24ThreadDescribeFileField covers the file field of Thread#to_s: MRI
 // prints the source location of the thread's block, which only exists for a
-// thread created in a required file (rbgo tracks no per-instruction line, so the
-// line is 0 — the same value __LINE__ reports there). Asserted against MRI 4.0.5,
-// which prints "#<Thread:0xADDR FILE:LINE dead>" for the same program.
+// thread created in a required file; the line is the block's first line
+// (rb_proc_location), 1 here. Asserted against MRI 4.0.5, which prints
+// "#<Thread:0xADDR FILE:1 dead>" for the same program.
 func TestWave24ThreadDescribeFileField(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "spawner.rb")
@@ -204,7 +204,7 @@ func TestWave24ThreadDescribeFileField(t *testing.T) {
 	// the separators into forward slashes, as MRI's rb_file_expand_path does — so
 	// the field holds the ToSlash form, whatever the platform separator is. There
 	// is then nothing for String#inspect to escape.
-	field := filepath.ToSlash(path) + ":0"
+	field := filepath.ToSlash(path) + ":1 "
 	if !strings.Contains(got, field) || !strings.Contains(got, " dead>") {
 		t.Errorf("Thread#to_s file field: got %q, want it to name %q and end \" dead>\"", got, field)
 	}

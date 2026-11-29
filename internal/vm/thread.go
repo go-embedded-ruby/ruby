@@ -3,6 +3,7 @@ package vm
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -130,10 +131,9 @@ type RThread struct {
 	held []*RMutex
 
 	// reportOnException mirrors Thread#report_on_exception (default true in MRI):
-	// whether a thread terminating with an unhandled exception prints a warning.
-	// rbgo does not print the warning, but the accessor is honoured for programs
-	// (and specs) that toggle it. Set on spawn so the zero value never masquerades
-	// as an explicit false.
+	// whether a thread terminating with an unhandled exception prints a report to
+	// $stderr (reportThreadException). Set on spawn so the zero value never
+	// masquerades as an explicit false.
 	reportOnException bool
 }
 
@@ -362,14 +362,16 @@ func (t *RThread) Truthy() bool    { return true }
 // main thread); the status word is the live status, or "dead" once finished.
 func (t *RThread) describe() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "#<Thread:%p", t)
+	// MRI prints the address through %p, zero-padded to 16 hex digits on a 64-bit
+	// host ("#<Thread:0x0000000120347e68 ..."), as rbgo's other identity reprs do.
+	fmt.Fprintf(&b, "#<Thread:0x%016x", uint64(reflect.ValueOf(t).Pointer()))
 	if n, ok := t.name.(*object.String); ok {
 		b.WriteString("@" + n.Str())
 	}
 	if t.blk != nil && t.blk.iseq != nil && t.blk.iseq.File != "" {
-		// rbgo tracks no per-instruction line, so the line field is 0 — the same
-		// value __LINE__ reports, so the two stay consistent.
-		fmt.Fprintf(&b, " %s:0", t.blk.iseq.File)
+		// rb_thread_to_s (thread.c) appends rb_proc_location of the thread's
+		// block: Proc#source_location, whose line is the block's FIRST line.
+		fmt.Fprintf(&b, " %s:%d", t.blk.iseq.File, t.blk.iseq.FirstLine)
 	}
 	b.WriteString(" " + t.statusWord() + ">")
 	return b.String()
@@ -498,6 +500,44 @@ func (vm *VM) abortMainThread(t *RThread) {
 	}
 }
 
+// reportThreadException prints what MRI prints when a thread dies of an
+// unhandled exception while its report_on_exception is true. thread.c
+// thread_start_func_2 (v4.0.10:733-739) does, for an errinfo that is neither a
+// fatal nor a SystemExit (a kill never reaches here):
+//
+//	if (th->report_on_exception) {
+//	    VALUE mesg = rb_thread_to_s(th->self);
+//	    rb_str_cat_cstr(mesg, " terminated with exception (report_on_exception is true):\n");
+//	    rb_write_error_str(mesg);
+//	    rb_ec_error_print(th->ec, errinfo);
+//	}
+//
+// It runs while the thread is still alive, so its #to_s says "run".
+// rb_write_error_str goes through $stderr#write, and rb_ec_error_print is the
+// top-level printer, whose Ruby face is Exception#full_message (highlight and
+// order resolved from $stderr). A failure while printing is swallowed, as
+// rb_ec_error_print does under EC_PUSH_TAG. Only a real exception object is
+// reported: a Go-level failure wrapped as a RuntimeError has no MRI counterpart.
+func (vm *VM) reportThreadException(t *RThread) {
+	if t.err == nil || t.err.Obj == nil || !t.reportOnException {
+		return
+	}
+	if se, ok := vm.consts["SystemExit"].(*RClass); ok && vm.send(t.err.Obj, "is_a?", []object.Value{se}, nil).Truthy() {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(RubyError); !ok {
+				panic(r)
+			}
+		}
+	}()
+	out := vm.stderrValue()
+	head := t.describe() + " terminated with exception (report_on_exception is true):\n"
+	vm.send(out, "write", []object.Value{object.NewString(head)}, nil)
+	vm.send(out, "write", []object.Value{vm.send(t.err.Obj, "full_message", nil, nil)}, nil)
+}
+
 // threadCaptureErr turns a panic recovered in a thread's goroutine into the
 // RubyError to re-raise on join: a Ruby exception is preserved as-is; any other
 // panic (a Go-level failure) is wrapped as a RuntimeError rather than crashing
@@ -599,6 +639,7 @@ func (vm *VM) registerThreadClass() {
 				}()
 				t.result = vm.callBlock(t.blk, t.args)
 			}()
+			vm.reportThreadException(t) // MRI: before the thread is marked dead
 			t.status = "dead"
 			close(t.done) // MRI: rb_threadptr_join_list_wakeup, before the two below
 			// A dying thread gives up the mutexes it still holds, then -- if its

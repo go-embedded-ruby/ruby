@@ -126,8 +126,10 @@ t.kill
 t.join
 m.lock
 puts "relocked"`, "relocked\n"},
-		// And by a thread that died on an unhandled exception.
-		{"failed_owner_releases_mutex", `m = Mutex.new
+		// And by a thread that died on an unhandled exception (whose stderr report,
+		// which MRI prints too, is not the subject here).
+		{"failed_owner_releases_mutex", `Thread.report_on_exception = false
+m = Mutex.new
 t = Thread.new { m.lock; raise "boom" }
 begin; t.join; rescue RuntimeError; end
 m.lock
@@ -210,8 +212,11 @@ p t.join(0.05)
 t.kill
 p t.join(5).equal?(t)`, "nil\ntrue\n"},
 		// An unhandled exception WITHOUT abort_on_exception does not reach the main
-		// thread: its sleep runs to completion, as in MRI.
-		{"no_abort_does_not_interrupt_main", `Thread.new { raise "boom" }
+		// thread: its sleep runs to completion, as in MRI. (Its death report, which
+		// MRI writes to $stderr and this harness folds into the output, is
+		// report_on_exception's business and is switched off here and below.)
+		{"no_abort_does_not_interrupt_main", `Thread.report_on_exception = false
+Thread.new { raise "boom" }
 sleep 0.2
 puts "main survived"`, "main survived\n"},
 		// The relock at the end of ConditionVariable#wait / Mutex#sleep is
@@ -308,7 +313,8 @@ end`, "deadlock; recursive locking\n"},
 		// Until this case existed, that arm of the loop was reached only through the
 		// uninterruptible relock, whose timing decides whether the waiter is parked
 		// when the kill lands. A gate that reads coverage on the unlucky run fails.
-		{"masked_raise_reaches_a_mutex_wait", `m = Mutex.new
+		{"masked_raise_reaches_a_mutex_wait", `Thread.report_on_exception = false
+m = Mutex.new
 m.lock
 t = Thread.new do
   Thread.handle_interrupt(RuntimeError => :never) do
@@ -328,7 +334,8 @@ rescue RuntimeError => e
 end`, "lock acquired normally\ndelivered on exit: masked\n"},
 		// A raise masked by Thread.handle_interrupt(:never) does not end the wait it
 		// arrives during — the wait goes back to sleep, as do_mutex_lock's loop does.
-		{"masked_raise_does_not_end_the_wait", `q = Queue.new
+		{"masked_raise_does_not_end_the_wait", `Thread.report_on_exception = false
+q = Queue.new
 t = Thread.new do
   Thread.handle_interrupt(RuntimeError => :never) do
     q.pop
@@ -359,9 +366,13 @@ begin; t.join; rescue RuntimeError => e; puts "delivered on exit: #{e.message}";
 // The flag was previously stored by its setter and read by its getter and by
 // nothing else: a declared field equal to its own default, which no program could
 // tell from the feature being absent.
+//
+// Every program silences report_on_exception: the stderr report MRI also prints
+// for these threads is TestThreadReportOnException's subject, not this one's.
 func TestAbortOnExceptionInterruptsMainThread(t *testing.T) {
 	cases := []struct{ name, src, want string }{
-		{"class_level_flag", `Thread.abort_on_exception = true
+		{"class_level_flag", `Thread.report_on_exception = false
+Thread.abort_on_exception = true
 begin
   Thread.new { raise "boom" }
   sleep 5
@@ -369,7 +380,8 @@ begin
 rescue RuntimeError => e
   puts "interrupted: #{e.message}"
 end`, "interrupted: boom\n"},
-		{"per_thread_flag", `begin
+		{"per_thread_flag", `Thread.report_on_exception = false
+begin
   t = Thread.new { sleep 0.05; raise "later" }
   t.abort_on_exception = true
   sleep 5
@@ -378,7 +390,8 @@ rescue RuntimeError => e
   puts "interrupted: #{e.message}"
 end`, "interrupted: later\n"},
 		// The exception the main thread sees is the very object the thread raised.
-		{"same_exception_object", `exc = RuntimeError.new("shared")
+		{"same_exception_object", `Thread.report_on_exception = false
+exc = RuntimeError.new("shared")
 Thread.abort_on_exception = true
 begin
   Thread.new { raise exc }
