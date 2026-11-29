@@ -247,19 +247,33 @@ func (vm *VM) registerSet() {
 		return s
 	})
 
-	// dup / clone: a shallow copy with the same members, insertion order and
-	// compare_by_identity flag (ReplaceWith carries the flag across).
-	// dup/clone keep the receiver's class, as MRI's rb_obj_dup does — and that
-	// is also what carries it through `|`, which the prelude writes as
-	// `n = dup; …` (prelude.rb:1247).
-	dupFn := func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
-		n := newSet()
-		n.cls = self(v).cls
-		n.h.ReplaceWith(self(v).h)
-		return n
-	}
-	d("dup", dupFn)
-	d("clone", dupFn)
+	// initialize_copy fills a copy's members from the original, which is the only
+	// copy hook set.c defines (set_i_initialize_copy, Init_Set, v4.0.10): Set has
+	// no dup or clone of its own. Object#dup / #clone allocate the copy (dupValue
+	// keeps the class), carry the ivars, singleton and frozen state, and reach
+	// this through initialize_dup / initialize_clone — so a subclass overriding
+	// initialize_copy is honoured, as it is in MRI (#866). ReplaceWith carries the
+	// insertion order and the compare_by_identity flag, as set_copy copies the
+	// table with its type. Like set_i_initialize_copy, it skips a self-copy and
+	// refuses to run during an iteration; it has no frozen check of its own.
+	d("initialize_copy", func(vm *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
+		s := self(v)
+		if args[0] == v {
+			return v
+		}
+		if s.iterating > 0 {
+			raise("RuntimeError", "cannot replace set during iteration")
+		}
+		// RSET_TABLE(other) goes through TypedData_Get_Struct, whose refusal
+		// names the class and the data type's name, "set".
+		orig, ok := args[0].(*Set)
+		if !ok {
+			raise("TypeError", "wrong argument type %s (expected set)", vm.classOf(args[0]).name)
+		}
+		s.h.ReplaceWith(orig.h)
+		return v
+	})
+	vm.setInstanceVisibility(vm.cSet, "initialize_copy", visPrivate)
 
 	d("to_s", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
 		return object.NewString(self(v).repr())

@@ -237,6 +237,7 @@ func (vm *VM) bootstrap() {
 	vm.cObject.define("dup", func(vm *VM, self object.Value, _ []object.Value, _ *Proc) object.Value {
 		cp := dupValue(self)
 		if cp != self { // an immediate value dups to itself and skips the hook
+			copyGenericIvars(self, cp)
 			vm.send(cp, "initialize_dup", []object.Value{self}, nil)
 		}
 		return cp
@@ -269,6 +270,7 @@ func (vm *VM) bootstrap() {
 		if cp == self { // an immediate value clones to itself
 			return cp
 		}
+		copyGenericIvars(self, cp)
 		vm.cloneSingleton(self, cp)
 		if freezeGiven {
 			kw := object.NewHash()
@@ -11402,6 +11404,11 @@ func dupValue(v object.Value) object.Value {
 			copy(dup.structVals, x.structVals)
 		}
 		return dup
+	case *Set:
+		// rb_obj_dup allocates an EMPTY instance of the receiver's class; the
+		// members arrive through Set#initialize_copy (set_i_initialize_copy), so a
+		// subclass hook that skips super leaves the copy empty, as in MRI.
+		return &Set{h: object.NewHash(), cls: x.cls}
 	case *BoundMethod:
 		cp := *x
 		cp.methodValueState = copyMethodState(x.methodValueState)
