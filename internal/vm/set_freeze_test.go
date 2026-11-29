@@ -51,6 +51,12 @@ def f = Set[1, 2].freeze
 		{`t { [f.include?(1), f.size, f.map { _1 * 2 }, (f | Set[3]).to_a, f.dup.frozen?] }`, "[:ok, [true, 2, [2, 4], [1, 2, 3], false]]"},
 		{`t { f.dup.add(3) }`, "[:ok, [1, 2, 3]]"},
 		{`t { a = []; f.each { a << _1 }; a }`, "[:ok, [1, 2]]"},
+		// A frozen Set refuses a singleton method (explicitlyFrozen's Set arm).
+		// MRI's message prints the receiver after rb_singleton_class has given it
+		// a singleton, "#<Class:0x…>[1, 2]", which rbgo's Set#inspect does not
+		// reproduce, so only the class is pinned here.
+		{`begin; f.define_singleton_method(:g) { 1 }; rescue => e; p e.class; end`, "FrozenError"},
+		{`s = f; begin; def s.g = 1; rescue => e; p e.class; end`, "FrozenError"},
 	}
 	for _, c := range cases {
 		if got := runSrc(t, probe+c.src); got != c.want {
