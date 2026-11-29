@@ -2,8 +2,10 @@ package vm
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -2246,6 +2248,34 @@ func genericIvarsOf(self object.Value, create bool) *genericIvars {
 	g := &genericIvars{ivars: map[string]object.Value{}}
 	genericIvarTbl[self] = g
 	return g
+}
+
+// copyGenericIvars gives dst a copy of src's generic-table ivars, in their
+// assignment order. It is rb_copy_generic_ivar, which init_copy (object.c) runs
+// for every dup and clone before the initialize_copy hook: without it, an
+// Array, String, Hash or Set lost every instance variable on dup/clone while an
+// *RObject kept them (dupValue copies those). A source with no entry costs one
+// lookup and creates nothing. Callers pass a fresh copy, never src itself; a dst
+// with no identity (an immediate) has no table to receive them.
+func copyGenericIvars(src, dst object.Value) {
+	g := genericIvarsOf(src, false)
+	if g == nil {
+		return
+	}
+	ivars, order := g.snapshot()
+	d := genericIvarsOf(dst, true)
+	if d == nil {
+		return
+	}
+	d.ivars, d.order = ivars, order
+}
+
+// snapshot copies g's map and order under the table lock, so a copy never shares
+// storage with its source.
+func (g *genericIvars) snapshot() (map[string]object.Value, []string) {
+	genericIvarMu.Lock()
+	defer genericIvarMu.Unlock()
+	return maps.Clone(g.ivars), slices.Clone(g.order)
 }
 
 // hasIdentity reports whether self is a reference. That is what the generic
