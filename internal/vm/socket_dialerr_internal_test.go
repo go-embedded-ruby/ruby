@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -29,16 +28,7 @@ import (
 // (dir_getwd_internal_test.go), rather than inventing a second idiom.
 func TestRaiseDialErrFallbacks(t *testing.T) {
 	// An errno number no platform table claims.
-	unclaimed := syscall.Errno(0)
-	for n := syscall.Errno(1); n < 4096; n++ {
-		if _, ok := errnoClasses[int64(n)]; !ok {
-			unclaimed = n
-			break
-		}
-	}
-	if unclaimed == 0 {
-		t.Skip("every errno below 4096 has a class on this platform")
-	}
+	unclaimed := unclaimedHostErrno(t)
 
 	got := caughtRaise(t, func() { raiseDialErr(unclaimed, dialAddr("h", "1")) })
 	if got.Class != "SystemCallError" {

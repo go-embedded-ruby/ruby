@@ -98,16 +98,7 @@ func checkGetcwdFailure(t *testing.T, label string, got RubyError, wantClass, wa
 // every failure before #681.
 func TestRaiseChdirErrFallbacks(t *testing.T) {
 	// An errno number no platform table claims: no class, so SystemCallError.
-	unclaimed := syscall.Errno(0)
-	for n := syscall.Errno(1); n < 4096; n++ {
-		if _, ok := errnoClasses[int64(n)]; !ok {
-			unclaimed = n
-			break
-		}
-	}
-	if unclaimed == 0 {
-		t.Skip("every errno below 4096 has a class on this platform")
-	}
+	unclaimed := unclaimedHostErrno(t)
 	got := caughtRaise(t, func() { raiseChdirErr(unclaimed, "/p") })
 	if got.Class != "SystemCallError" {
 		t.Errorf("unclaimed errno %d: class %q, want SystemCallError", unclaimed, got.Class)
