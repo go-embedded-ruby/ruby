@@ -6701,7 +6701,7 @@ func (vm *VM) rehomeKernelMethods() {
 func (vm *VM) defaultObjectInspect(o *RObject, only map[string]bool) string {
 	var b strings.Builder
 	b.WriteString("#<")
-	b.WriteString(o.class.name)
+	b.WriteString(vm.classPath(o.class))
 	b.WriteString(":0x")
 	hex := strconv.FormatUint(uint64(vm.refID(o)), 16)
 	for i := len(hex); i < 16; i++ {
@@ -7437,8 +7437,10 @@ func (vm *VM) pInspect(v object.Value) string {
 	// Go Inspect(); those classes register no Ruby #inspect of their own, so
 	// dispatching would render them through the generic one and leave every
 	// Inspect() unreachable. inspectStr takes the same path.
+	// Set is a container too and registers its own Ruby #inspect, so a member's
+	// #inspect and a subclass override are honoured by `p set` as by `p [set]`.
 	switch v.(type) {
-	case *RObject, *object.Array, *object.Hash:
+	case *RObject, *object.Array, *object.Hash, *Set:
 		r := vm.send(v, "inspect", nil, nil)
 		if s, ok := r.(*object.String); ok {
 			return s.Str()
@@ -11549,7 +11551,7 @@ func (vm *VM) checkHashFrozen(h *object.Hash) {
 // mirroring MRI's "can't modify frozen <class>: <inspect>" message.
 func (vm *VM) raiseFrozen(self object.Value) {
 	vm.raiseWithIvars("FrozenError",
-		"can't modify frozen "+vm.classOf(self).name+": "+vm.inspectStr(self),
+		"can't modify frozen "+vm.classPath(vm.classOf(self))+": "+vm.inspectStr(self),
 		map[string]object.Value{"@receiver": self})
 }
 

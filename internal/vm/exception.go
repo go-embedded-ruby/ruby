@@ -68,6 +68,18 @@ func (vm *VM) classDisplayName(c *RClass) string {
 	return vm.anonClassOrModuleRepr(c)
 }
 
+// classPath is rb_class_name: the class's permanent name, or for an anonymous
+// one its "#<Class:0x…>" identity. Unlike classDisplayName it never dispatches
+// a user #name, as MRI's rb_obj_inspect / rb_any_to_s / rb_error_frozen_object
+// do not. Reading c.name directly printed "#<:0x…>" for an instance of an
+// anonymous class and "can't modify frozen : …" for its FrozenError.
+func (vm *VM) classPath(c *RClass) string {
+	if c.name != "" {
+		return c.name
+	}
+	return vm.anonClassOrModuleRepr(c)
+}
+
 // anonClassOrModuleRepr renders an anonymous class or module as MRI's
 // "#<Class:0x…>" / "#<Module:0x…>" identity string.
 func (vm *VM) anonClassOrModuleRepr(c *RClass) string {
@@ -82,7 +94,7 @@ func (vm *VM) anonClassOrModuleRepr(c *RClass) string {
 // "#<ClassName:0x…>" #inspect form, built directly (never dispatching a
 // user-defined #inspect).
 func (vm *VM) objectIdentityRepr(self object.Value) string {
-	return fmt.Sprintf("#<%s:0x%016x>", vm.classOf(self).name, uint64(vm.refID(self)))
+	return fmt.Sprintf("#<%s:0x%016x>", vm.classPath(vm.classOf(self)), uint64(vm.refID(self)))
 }
 
 // causeIvar holds an exception's cause (another exception, or nil). MRI keeps the

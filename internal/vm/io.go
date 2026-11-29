@@ -3105,7 +3105,13 @@ func (vm *VM) displayStr(v object.Value) string {
 // (possibly user-defined) #inspect; built-in value types use their native
 // Inspect. A non-String #inspect result falls back to the native Inspect.
 func (vm *VM) inspectStr(v object.Value) string {
-	if _, ok := v.(*RObject); !ok {
+	switch v.(type) {
+	case *RObject:
+	case *Set:
+		// A Set dispatches too: its members are inspected through Ruby (a member's
+		// own #inspect counts, as rb_inspect calls it), an anonymous subclass is
+		// named by its #<Class:0x…> identity, and a subclass may override #inspect.
+	default:
 		return v.Inspect()
 	}
 	r := vm.send(v, "inspect", nil, nil)
