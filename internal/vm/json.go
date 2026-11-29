@@ -60,6 +60,10 @@ func (vm *VM) registerJSON() {
 // in the top-level table (so a re-raised library error's exceptionObject lookup
 // finds the very same class), exactly as Errno:: classes are.
 func (vm *VM) registerJSONErrors(mod *RClass) {
+	// JSON::VERSION is the json gem MRI 4.0.10 bundles (ext/json/lib/json/version.rb
+	// at v4.0.10: VERSION = '2.18.3'; it was '2.18.0' at v4.0.9). It is tied to the
+	// Ruby release, so it moves with RUBY_VERSION.
+	mod.consts["VERSION"] = object.NewFrozenStringView("2.18.3")
 	std := vm.consts["StandardError"].(*RClass)
 	reg := func(simple, qualified string, super *RClass) *RClass {
 		c := newClass(qualified, super)

@@ -26,7 +26,8 @@ list of pull requests. Below v1 a breaking change bumps the MINOR number.
 
 ### Changed to match MRI 4.0
 
-- `RUBY_VERSION` reports 4.0.9 (#882).
+- `RUBY_VERSION` reports 4.0.9 (#882), then 4.0.10, with MRI 4.0.10's own
+  `RUBY_RELEASE_DATE` and `RUBY_REVISION`; `JSON::VERSION` is `"2.18.3"`.
 - On Windows a failed call raises the `Errno::` class MRI raises there: every
   Win32 and Winsock code goes through MRI's own map (`rb_w32_map_errno`), so
   for example `ERROR_PATH_NOT_FOUND` raises `Errno::ENOENT` (#982).

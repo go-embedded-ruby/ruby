@@ -25,7 +25,7 @@ import (
 // itself mentioned — `global_variables` lists every entry the parser CREATED,
 // so merely naming a variable puts it in the answer.
 //
-// Reading the set from an interpreter older than the 4.0.9 we target is sound in
+// Reading the set from an interpreter older than the 4.0.10 we target is sound in
 // this one direction, which is why it is allowed to stand: a name listed here
 // that 4.0 has since dropped only costs a warning we do not print, while a name
 // MISSING here costs a warning MRI never prints. The error that matters is the

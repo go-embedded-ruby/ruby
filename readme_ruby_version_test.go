@@ -41,10 +41,10 @@ func runtimeRubyVersion(t *testing.T) string {
 // reported itself clean. If a future rewording drops out of this list the
 // denominator falls and the test fails, instead of quietly checking less.
 var readmeRubyVersionClaims = []*regexp.Regexp{
-	// | `RUBY_VERSION` | rbgo reports `"4.0.9"`, the latest MRI release …
+	// | `RUBY_VERSION` | rbgo reports `"4.0.10"`, the latest MRI release …
 	regexp.MustCompile("rbgo reports `\"(\\d+\\.\\d+\\.\\d+)\"`"),
 	// … and the summary above count the current `BASELINE` and so already
-	// reflect 4.0.9.
+	// reflect 4.0.10.
 	regexp.MustCompile(`already reflect (\d+\.\d+\.\d+)`),
 }
 
