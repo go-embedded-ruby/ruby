@@ -92,14 +92,25 @@ func (vm *VM) registerMethodReflect2() {
 
 	// Object#public_method: like #method, but a private or protected target
 	// raises NameError instead of returning a callable Method.
+	//
+	// The NameError is MRI's rb_print_undef / rb_print_inaccessible on the
+	// receiver's CLASS_OF (proc.c mnew_internal): its #receiver is that class —
+	// the singleton class when there is one, so a class receiver reports
+	// #<Class:Foo> — and the message names the class with its visibility.
 	vm.cObject.define("public_method", func(vm *VM, self object.Value, args []object.Value, _ *Proc) object.Value {
 		name := nameArg(args[0])
 		m := vm.resolveMethod(self, name)
 		if m == nil {
-			return raise("NameError", "undefined method '%s' for %s", name, vm.classOf(self).name)
+			klass := vm.classOfForNameError(self)
+			return vm.raiseNameError("undefined method '"+name+"' for class '"+vm.nameErrMesgRecv(klass)+"'", name, klass)
 		}
-		if vm.sendVisibilityOf(self, name, m) != visPublic {
-			return raise("NameError", "method '%s' for %s is not public", name, vm.classOf(self).name)
+		if vis := vm.sendVisibilityOf(self, name, m); vis != visPublic {
+			kind := "private"
+			if vis == visProtected {
+				kind = "protected"
+			}
+			klass := vm.classOfForNameError(self)
+			return vm.raiseNameError("method '"+name+"' for class '"+vm.nameErrMesgRecv(klass)+"' is "+kind, name, klass)
 		}
 		return vm.newBoundMethod(self, name, m)
 	})
@@ -111,10 +122,57 @@ func (vm *VM) registerMethodReflect2() {
 		name := nameArg(args[0])
 		m := vm.singletonOnlyMethod(self, name)
 		if m == nil || m.undefined {
-			return raise("NameError", "undefined singleton method '%s' for %s", name, vm.classOf(self).name)
+			// rb_obj_singleton_method (proc.c v4.0.9:2362): the message names the
+			// receiver itself, not its class, and #name / #receiver are set.
+			return vm.raiseNameError("undefined singleton method '"+name+"' for '"+vm.nameErrMesgRecv(self)+"'", name, self)
 		}
 		return vm.newBoundMethod(self, name, m)
 	})
+}
+
+// nameErrMesgRecv renders the receiver the way a NameError message's '%2$s'
+// does in MRI (name_err_mesg_to_str, error.c v4.0.10:2633-2655): nil, true and
+// false as themselves; a class or module by its #name when that is a String;
+// anything else -- an anonymous class included -- by #inspect, whose result
+// goes through #to_s (an #inspect answering 42 reads '42'). When #inspect
+// raises, rb_protect swallows it and rb_any_to_s answers: "#<Weird:0x...>".
+func (vm *VM) nameErrMesgRecv(v object.Value) (s string) {
+	switch t := v.(type) {
+	case object.Nil:
+		return "nil"
+	case object.Bool:
+		if bool(t) {
+			return "true"
+		}
+		return "false"
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, isRE := r.(RubyError); !isRE {
+				panic(r)
+			}
+			s = vm.objectIdentityRepr(v) // rb_any_to_s: "#<Class:0x...>" for a class too
+		}
+	}()
+	if c, ok := v.(*RClass); ok {
+		if n, ok := vm.send(c, "name", nil, nil).(*object.String); ok {
+			return n.Str()
+		}
+	}
+	return vm.objAsString(vm.send(v, "inspect", nil, nil))
+}
+
+// classOfForNameError is MRI's CLASS_OF(obj) as rb_print_undef receives it: the
+// singleton class when the value has one (always, for a class or module, whose
+// metaclass MRI creates with it), otherwise the value's class.
+func (vm *VM) classOfForNameError(v object.Value) *RClass {
+	if c, ok := v.(*RClass); ok {
+		return c.metaClass()
+	}
+	if sc := vm.objSingleton(v); sc != nil {
+		return sc
+	}
+	return vm.classOf(v)
 }
 
 // singletonOnlyMethod resolves name among recv's singleton methods only: the
