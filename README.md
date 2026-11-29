@@ -31,7 +31,7 @@ objects are Go heap objects, so **Go's garbage collector is reused**. Dispatch
 goes through **mutable per-class method tables**, which is what makes
 monkey-patching, `define_method` and `method_missing` free.
 
-> 🌐 [Website](https://go-embedded-ruby.github.io) · 📚 [Documentation](https://go-embedded-ruby.github.io/docs/) · 🧭 [Roadmap](docs/plan-rbgo.md)
+> 🌐 [Website](https://go-embedded-ruby.github.io) · 📚 [Documentation](https://go-embedded-ruby.github.io/docs/) · 🧭 [Roadmap](docs/plan-rbgo.md) · 📝 [Releases](docs/RELEASES.md)
 
 ## Ecosystem — rbgo composes the `go-ruby-*` family
 
