@@ -114,6 +114,19 @@ func TestStatTimestamps(t *testing.T) {
 	}
 }
 
+// TestFileStatBirthtimeRecorded drives the other side of timeOf's birthtime
+// branch: a stat struct that carries a creation time answers it, nanoseconds
+// included. A Linux host never builds one (no statx here), so without this stub
+// the branch is covered on darwin only and the ubuntu coverage ratchet fails.
+func TestFileStatBirthtimeRecorded(t *testing.T) {
+	info := stubInfo{mod: time.Unix(7, 0), sys: &fakeStat{Birthtimespec: fakeTimespec{Sec: 3, Nsec: 30}}}
+	st := &FileStat{fi: info, sys: statTimestamps(info, statFields{})}
+	got, ok := New(nil).send(st, "birthtime", nil, nil).(*Time)
+	if !ok || !got.t.Equal(time.Unix(3, 30)) {
+		t.Errorf("birthtime with a recorded creation time = %v, want 3s+30ns", got)
+	}
+}
+
 // TestFileStatBirthtimeUnsupported drives the NotImplementedError branch through
 // the Ruby surface by handing newFileStat a stat struct with no creation time —
 // the state a Linux host is always in.

@@ -857,22 +857,6 @@ func splitSeconds(f float64) (int64, int64) {
 	return whole, ns
 }
 
-// numFloat marshals a Ruby Integer / Float / Rational to a float64, raising
-// TypeError otherwise.
-func numFloat(v object.Value) float64 {
-	switch n := v.(type) {
-	case object.Integer:
-		return float64(n)
-	case object.Float:
-		return float64(n)
-	case *object.Rational:
-		f, _ := n.R.Float64()
-		return f
-	}
-	raise("TypeError", "no implicit conversion of %s into Time", v.Inspect())
-	return 0
-}
-
 // timeInt coerces a calendar field to an int the way MRI does: an Integer or
 // Float directly, otherwise via #to_int (whose result must itself be an
 // Integer), else a class-named TypeError.

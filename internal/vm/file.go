@@ -339,7 +339,10 @@ func (vm *VM) registerFile() {
 		return object.IntValue(int64(len(paths)))
 	})
 	def("utime", func(vm *VM, _ object.Value, args []object.Value, _ *Proc) object.Value {
-		at, mt := utimeArgOrNow(args[0]), utimeArgOrNow(args[1])
+		if len(args) < 2 {
+			raise("ArgumentError", "wrong number of arguments (given %d, expected 2+)", len(args))
+		}
+		at, mt := vm.utimeArgs(args[0], args[1])
 		paths := args[2:]
 		for _, a := range paths {
 			p := pathArg(vm, a)
@@ -357,7 +360,7 @@ func (vm *VM) registerFile() {
 		if len(args) < 2 {
 			raise("ArgumentError", "wrong number of arguments (given %d, expected 2+)", len(args))
 		}
-		at, mt := utimeArgOrNow(args[0]), utimeArgOrNow(args[1])
+		at, mt := vm.utimeArgs(args[0], args[1])
 		paths := args[2:]
 		for _, a := range paths {
 			p := pathArg(vm, a)
@@ -1028,26 +1031,36 @@ func chownID(v object.Value) int {
 // seconds-since-epoch) to the instant it names, nanoseconds included, as
 // rb_time_timespec does. It used to return whole seconds, so File.utime
 // dropped the sub-second part MRI writes (#705).
-func utimeArg(v object.Value) stdtime.Time {
-	if t, ok := v.(*Time); ok {
-		return t.t
+func (vm *VM) utimeArg(v object.Value) stdtime.Time {
+	var f float64
+	switch n := v.(type) {
+	case *Time:
+		return n.t
+	case object.Integer:
+		return stdtime.Unix(int64(n), 0)
+	case object.Float:
+		f = float64(n)
+	case *object.Rational:
+		f, _ = n.R.Float64()
+	default:
+		raise("TypeError", "can't convert %s into time", vm.objClassName(v))
 	}
-	if i, ok := v.(object.Integer); ok {
-		return stdtime.Unix(int64(i), 0)
-	}
-	f := numFloat(v)
 	sec := math.Floor(f)
 	return stdtime.Unix(int64(sec), int64(math.Round((f-sec)*1e9)))
 }
 
-// utimeArgOrNow is utimeArg with MRI's nil handling for File.utime /
-// File.lutime: a nil atime/mtime means "use the current time" (file.c
-// utime_internal leaves the timespec NULL, which utimensat reads as UTIME_NOW).
-func utimeArgOrNow(v object.Value) stdtime.Time {
-	if v == object.NilV {
-		return stdtime.Now()
+// utimeArgs is file.c utime_args_init for File.utime / File.lutime: only when
+// BOTH times are nil is the timespec left NULL (utimensat's "now"); otherwise
+// each goes through rb_time_timespec, atime first, so a lone nil raises
+// "can't convert NilClass into time". It used to read each nil as "now" on its
+// own, which MRI 4.0.10 refuses.
+func (vm *VM) utimeArgs(atime, mtime object.Value) (stdtime.Time, stdtime.Time) {
+	if atime == object.NilV && mtime == object.NilV {
+		now := stdtime.Now()
+		return now, now
 	}
-	return utimeArg(v)
+	at := vm.utimeArg(atime)
+	return at, vm.utimeArg(mtime)
 }
 
 // registerErrnoClasses installs the Errno::Exxx hierarchy under the Errno module

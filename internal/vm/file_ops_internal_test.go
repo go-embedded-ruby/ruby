@@ -29,10 +29,18 @@ func TestFileMetaOps(t *testing.T) {
 		// chmod returns the number of paths; multiple paths sum.
 		{`p File.chmod(0o600, "` + f + `")`, "1\n"},
 		// utime returns the count; accepts a Time, and Integer/Float/Rational
-		// second counts (each coerced to whole Unix seconds).
+		// second counts (the fractions kept to the nanosecond).
 		{`p File.utime(Time.now, Time.now, "` + f + `")`, "1\n"},
 		{`p File.utime(0, 0, "` + f + `")`, "1\n"},
 		{`p File.utime(Rational(3, 2), 2.0, "` + f + `")`, "1\n"},
+		// Measured on MRI 4.0.10 (file.c utime_args_init, time.c time_timespec):
+		// only a nil PAIR means "now"; a lone nil is converted like any other
+		// argument, atime first, and the message names the argument's class.
+		{`begin; File.utime(nil, 5, "` + f + `"); rescue TypeError => e; puts e.message; end`, "can't convert NilClass into time\n"},
+		{`begin; File.utime(Object.new, nil, "` + f + `"); rescue TypeError => e; puts e.message; end`, "can't convert Object into time\n"},
+		{`begin; File.lutime(5, "x", "` + f + `"); rescue TypeError => e; puts e.message; end`, "can't convert String into time\n"},
+		{`p File.utime(1, 2)`, "0\n"},
+		{`begin; File.utime(1); rescue ArgumentError => e; puts e.message; end`, "wrong number of arguments (given 1, expected 2+)\n"},
 		// chown with nil ids leaves them unchanged and still reports the count.
 		{`p File.chown(nil, nil, "` + f + `")`, "1\n"},
 		{`p File.lchown(nil, nil, "` + f + `")`, "1\n"},
@@ -50,7 +58,7 @@ func TestFileMetaOps(t *testing.T) {
 			t.Errorf("src=%q got=%q want=%q", c.src, got, c.want)
 		}
 	}
-	// A non-numeric utime second count is a TypeError (numFloat rejects it).
+	// A non-numeric utime second count is a TypeError (utimeArg rejects it).
 	if got := runFSErr(t, `File.utime(:bad, 0, "`+f+`")`); got != "TypeError" {
 		t.Errorf("utime(:bad): got %q want TypeError", got)
 	}
