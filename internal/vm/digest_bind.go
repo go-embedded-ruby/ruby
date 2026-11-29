@@ -268,6 +268,12 @@ func hasCustomEq(_ *VM, v object.Value) bool {
 		// Random#== compares generator state (the MT vector, its index, and the
 		// seed), not object identity, so `rng == other` must dispatch its own ==.
 		return true
+	case *FileStat:
+		// File::Stat includes Comparable, whose #== is a real method that sends
+		// #<=> (mtime order, file.c rb_stat_cmp), so two stats of one file are ==
+		// in MRI. The value-equality fallback compared the two Go structs by
+		// identity and answered false (go-embedded-ruby/ruby#632).
+		return true
 	case *Set:
 		// Set#== compares members (and the compare_by_identity flag), accepts a
 		// Set-like Enumerable, and is defined in the prelude, so `set == other`
