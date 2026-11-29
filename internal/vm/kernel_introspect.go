@@ -600,11 +600,10 @@ func (vm *VM) backtraceFrames(skip int) []object.Value {
 // either spelling, but MRI prints the bare one, so that is what is printed.
 //
 // The recognised names are a WHITELIST, not a fallthrough, and that is the
-// whole of the care needed here: an ISeq's Name is not always a label. A
-// required file's top-level ISeq is named by its PATH, so taking any name
-// turned "/x/prog.rb:9:in '<main>'" into "/x/prog.rb:9:in '/x/prog.rb'" — a
-// frame labelled with its own file. Anything not on the list is the top level
-// by another name, and reports "<main>".
+// whole of the care needed here: an ISeq's Name is not always a label ("(eval)",
+// "(irb)", "(erb)" name embedder entry points). Anything not on the list is the
+// top level by another name, and reports "<main>". A required or loaded file's
+// top level is "<top (required)>" (labelRequiredTop), which is on the list.
 func (vm *VM) frameLabel(i int) string {
 	if name := vm.frameNames[i]; name != "" {
 		// MRI's label for a method frame is the ISeq's location.label — the name
@@ -621,6 +620,8 @@ func (vm *VM) frameLabel(i int) string {
 		switch n := vm.frameCode[i].iseq.Name; {
 		case n == "<singleton class>":
 			return "singleton class"
+		case n == requiredTopLabel:
+			return n
 		case strings.HasPrefix(n, "<class:"), strings.HasPrefix(n, "<module:"):
 			return n
 		case strings.HasPrefix(n, "block in "), strings.HasPrefix(n, "block ("):

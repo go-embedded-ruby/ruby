@@ -188,7 +188,7 @@ func (vm *VM) doLoad(name string) object.Value {
 		if cerr != nil {
 			return raise("SyntaxError", "%s", cerr.Error())
 		}
-		iseq.Name = abs
+		labelRequiredTop(iseq)
 		setISeqFile(iseq, abs)
 		vm.requireDirs = append(vm.requireDirs, filepath.Dir(abs))
 		defer func() { vm.requireDirs = vm.requireDirs[:len(vm.requireDirs)-1] }()
@@ -363,7 +363,7 @@ func (vm *VM) doRequire(name string, relative bool) object.Value {
 		if cerr != nil {
 			return raise("SyntaxError", "%s", cerr.Error())
 		}
-		iseq.Name = abs
+		labelRequiredTop(iseq)
 		// Stamp the file on this ISeq and every nested child so __FILE__ in a method
 		// reports the file the method was defined in, regardless of where it is
 		// called from.
@@ -460,6 +460,33 @@ func (vm *VM) warnCircularRequire(path string) {
 // or block body compiled from this file reports the file via __FILE__ even when
 // invoked from another file. Already-stamped children are left alone (an ISeq is
 // only ever loaded from one file).
+// requiredTopLabel is the label MRI gives the top level of a file run by
+// require, require_relative or load: load.c load_iseq_eval (v4.0.10:740, 764)
+// passes rb_fstring_lit("<top (required)>") to pm_iseq_new_top /
+// rb_iseq_new_top, where the main script's top level is "<main>".
+const requiredTopLabel = "<top (required)>"
+
+// labelRequiredTop names a required or loaded file's top-level ISeq
+// requiredTopLabel, and re-labels the blocks written at that top level, which
+// the compiler named "block in <main>" / "block (N levels) in <main>" before it
+// could know the file would be required. A block inside a method or a class body
+// names that scope instead, so only the " in <main>" suffix is rewritten.
+func labelRequiredTop(iseq *bytecode.ISeq) {
+	iseq.Name = requiredTopLabel
+	for _, c := range iseq.Children {
+		relabelTopBlocks(c)
+	}
+}
+
+func relabelTopBlocks(iseq *bytecode.ISeq) {
+	if rest, ok := strings.CutSuffix(iseq.Name, " in <main>"); ok && strings.HasPrefix(rest, "block") {
+		iseq.Name = rest + " in " + requiredTopLabel
+	}
+	for _, c := range iseq.Children {
+		relabelTopBlocks(c)
+	}
+}
+
 func setISeqFile(iseq *bytecode.ISeq, path string) {
 	if iseq == nil || iseq.File == path {
 		return
