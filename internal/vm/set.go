@@ -64,20 +64,39 @@ func (s *Set) Truthy() bool    { return true }
 // order each rendered with Ruby #inspect, with a cycle guard so a Set that
 // (transitively) contains itself renders "Set[...]" instead of looping. (Ruby 4.0
 // replaced the older "#<Set: {…}>" form with the "Set[…]" literal form.)
-func (s *Set) repr() string {
+func (s *Set) repr() string { return s.reprWith(nil) }
+
+// reprWith is repr with a VM to name an anonymous subclass and to inspect each
+// member through Ruby. set_i_inspect (set.c, v4.0.10) prints the "Set[…]"
+// literal form for Set itself only; an instance of a SUBCLASS keeps the
+// pre-4.0 shape, "#<Foo: {1, 2}>", and its recursion marker is
+// "#<Foo: {...}>". rbgo printed "Set[…]" for both.
+func (s *Set) reprWith(vm *VM) string {
+	open, close, recur := "Set[", "]", "Set[...]"
+	if s.cls != nil && s.cls.name != "Set" {
+		name := s.cls.ToS()
+		if vm != nil {
+			name = vm.classPath(s.cls)
+		}
+		open, close, recur = "#<"+name+": {", "}>", "#<"+name+": {...}>"
+	}
 	if !object.ReprEnter(s) {
-		return "Set[...]"
+		return recur
 	}
 	defer object.ReprLeave(s)
 	var b strings.Builder
-	b.WriteString("Set[")
+	b.WriteString(open)
 	for i, k := range s.h.Keys {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		b.WriteString(k.Inspect())
+		if vm != nil {
+			b.WriteString(vm.inspectStr(k))
+		} else {
+			b.WriteString(k.Inspect())
+		}
 	}
-	b.WriteString("]")
+	b.WriteString(close)
 	return b.String()
 }
 
@@ -303,8 +322,8 @@ func (vm *VM) registerSet() {
 	})
 	vm.setInstanceVisibility(vm.cSet, "initialize_copy", visPrivate)
 
-	d("to_s", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
-		return object.NewString(self(v).repr())
+	d("to_s", func(vm *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
+		return object.NewString(self(v).reprWith(vm))
 	})
 
 	// Genuine built-in aliases share one Method record, so Set.instance_method of
