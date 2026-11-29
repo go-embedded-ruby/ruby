@@ -277,7 +277,7 @@ puts RbConfig::CONFIG["rubylibdir"]`
 	// rather than guessed at: nothing in ruby/spec asserts this key's value, so
 	// the corpus cannot settle it, and a version bump is not the place to
 	// change behaviour on a hunch.
-	want := "ruby\nruby\n/usr/bin\n4.0.9\n/usr/lib/ruby"
+	want := "ruby\nruby\n/usr/bin\n4.0.10\n/usr/lib/ruby"
 	if got := runSrc(t, src); got != want {
 		t.Errorf("RbConfig keys => %q, want %q", got, want)
 	}

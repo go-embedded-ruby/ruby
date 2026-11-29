@@ -21,9 +21,9 @@ import (
 // function-local, which is how a CLI ends up printing a version the running VM
 // does not report.
 const (
-	rubyVersion = "4.0.9"
-	releaseDate = "2024-12-25"
-	revision    = "48d4efcb85000e1ebae42004e963b5d0cedddcf2"
+	rubyVersion = "4.0.10"
+	releaseDate = "2026-11-19"
+	revision    = "a704b7cd95a42cc0cf5f307137bf3aac0285b915"
 )
 
 // Description is RUBY_DESCRIPTION, which is exactly what `ruby -v` and
@@ -82,13 +82,14 @@ func (vm *VM) registerVersionConstants() {
 	define("PATCHLEVEL", object.IntValue(0))
 	define("PLATFORM", object.NewFrozenStringView(rubyPlatform()))
 	define("DESCRIPTION", object.NewFrozenStringView(Description()))
-	define("COPYRIGHT", object.NewFrozenStringView("ruby - Copyright (C) 1993-2025 Yukihiro Matsumoto"))
+	define("COPYRIGHT", object.NewFrozenStringView("ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto"))
 	// RUBY_RELEASE_DATE and RUBY_REVISION describe the MRI release this runtime
 	// targets, and both are frozen Strings (core/builtin_constants asserts the
 	// class and the frozen-ness of each). version.h at tag v3_4_1 builds
 	// RUBY_RELEASE_DATE out of RUBY_RELEASE_YEAR/MONTH/DAY and takes RUBY_REVISION
-	// from the generated revision.h, i.e. the tagged commit: ruby/ruby v3_4_1 is
-	// 48d4efcb85000e1ebae42004e963b5d0cedddcf2, committed 2024-12-25.
+	// from the generated revision.h, i.e. the tagged commit: ruby/ruby v4.0.10 is
+	// a704b7cd95a42cc0cf5f307137bf3aac0285b915, released 2026-11-19 (both read
+	// from MRI 4.0.10 itself, not guessed; RUBY_PATCHLEVEL is 0 there too).
 	define("RELEASE_DATE", object.NewFrozenStringView(releaseDate))
 	define("REVISION", object.NewFrozenStringView(revision))
 	vm.registerRbConfig(version)
