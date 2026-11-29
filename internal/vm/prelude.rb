@@ -2850,3 +2850,184 @@ module Kernel
     !(self =~ other)
   end
 end
+
+# Timeout.timeout is the timeout gem 0.6.0 that MRI 4.0.10 bundles
+# (lib/timeout.rb, Ruby's license), minus its Ractor branch. A single watcher
+# thread holds every pending request and, at a request's deadline, interrupts
+# the thread that made it with Thread#raise. That is what bounds a block that
+# BLOCKS (sleep, Queue#pop, Mutex#lock, IO waits): Thread#raise wakes all of
+# those. A block that spins without reaching a safepoint is interrupted at its
+# next one. The Timeout module and Timeout::Error are created in Go
+# (timeout.go), because ConnectionPool's Go side subclasses Timeout::Error
+# before the prelude runs.
+module Timeout
+  VERSION = "0.6.0"
+
+  # Raised in the guarded thread when no exception class was given; it is an
+  # Exception, not a StandardError, so a bare `rescue` in the block does not eat
+  # it. handle_timeout turns it into Timeout::Error at the Timeout.timeout call.
+  class ExitException < Exception
+    def exception(*) # :nodoc:
+      self
+    end
+  end
+
+  class Error
+    def self.handle_timeout(message) # :nodoc:
+      exc = ExitException.new(message)
+
+      begin
+        yield exc
+      rescue ExitException => e
+        raise new(message) if exc.equal?(e)
+        raise
+      end
+    end
+  end
+
+  GET_TIME = Process.method(:clock_gettime)
+  private_constant :GET_TIME
+
+  class State
+    def initialize
+      @condvar = ConditionVariable.new
+      @queue = Queue.new
+      @queue_mutex = Mutex.new
+
+      @timeout_thread = nil
+      @timeout_thread_mutex = Mutex.new
+    end
+
+    GLOBAL_STATE = State.new
+
+    def self.instance
+      GLOBAL_STATE
+    end
+
+    def create_timeout_thread
+      Thread.handle_interrupt(Object => :immediate) do
+        watcher = Thread.new do
+          requests = []
+          while true
+            until @queue.empty? and !requests.empty? # wait to have at least one request
+              req = @queue.pop
+              requests << req unless req.done?
+            end
+            closest_deadline = requests.min_by(&:deadline).deadline
+
+            now = 0.0
+            @queue_mutex.synchronize do
+              while (now = GET_TIME.call(Process::CLOCK_MONOTONIC)) < closest_deadline and @queue.empty?
+                @condvar.wait(@queue_mutex, closest_deadline - now)
+              end
+            end
+
+            requests.each do |req|
+              req.interrupt if req.expired?(now)
+            end
+            requests.reject!(&:done?)
+          end
+        end
+        watcher.name = "Timeout stdlib thread"
+        watcher.thread_variable_set(:"\0__detached_thread__", true)
+        watcher
+      end
+    end
+
+    def ensure_timeout_thread_created
+      unless @timeout_thread&.alive?
+        return if @timeout_thread_mutex.owned?
+
+        @timeout_thread_mutex.synchronize do
+          unless @timeout_thread&.alive?
+            @timeout_thread = create_timeout_thread
+          end
+        end
+      end
+    end
+
+    def add_request(request)
+      @queue_mutex.synchronize do
+        @queue << request
+        @condvar.signal
+      end
+    end
+  end
+  private_constant :State
+
+  class Request
+    attr_reader :deadline
+
+    def initialize(thread, timeout, exception_class, message)
+      @thread = thread
+      @deadline = GET_TIME.call(Process::CLOCK_MONOTONIC) + timeout
+      @exception_class = exception_class
+      @message = message
+
+      @mutex = Mutex.new
+      @done = false # protected by @mutex
+    end
+
+    def done?
+      @mutex.synchronize do
+        @done
+      end
+    end
+
+    def expired?(now)
+      now >= @deadline
+    end
+
+    def interrupt
+      @mutex.synchronize do
+        unless @done
+          @thread.raise @exception_class, @message
+          @done = true
+        end
+      end
+    end
+
+    def finished
+      @mutex.synchronize do
+        @done = true
+      end
+    end
+  end
+  private_constant :Request
+
+  def self.timeout(sec, klass = nil, message = nil, &block) #:yield: +sec+
+    return yield(sec) if sec == nil or sec.zero?
+    raise ArgumentError, "Timeout sec must be a non-negative number" if 0 > sec
+
+    message ||= "execution expired"
+
+    if Fiber.respond_to?(:current_scheduler) && (scheduler = Fiber.current_scheduler)&.respond_to?(:timeout_after)
+      perform = Proc.new do |exc|
+        scheduler.timeout_after(sec, exc, message, &block)
+      end
+    else
+      state = State.instance
+      state.ensure_timeout_thread_created
+
+      perform = Proc.new do |exc|
+        request = Request.new(Thread.current, sec, exc, message)
+        state.add_request(request)
+        begin
+          return yield(sec)
+        ensure
+          request.finished
+        end
+      end
+    end
+
+    if klass
+      perform.call(klass)
+    else
+      Error.handle_timeout(message, &perform)
+    end
+  end
+
+  private def timeout(*args, &block)
+    Timeout.timeout(*args, &block)
+  end
+end
