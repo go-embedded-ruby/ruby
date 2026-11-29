@@ -126,8 +126,10 @@ t.kill
 t.join
 m.lock
 puts "relocked"`, "relocked\n"},
-		// And by a thread that died on an unhandled exception.
-		{"failed_owner_releases_mutex", `m = Mutex.new
+		// And by a thread that died on an unhandled exception (whose stderr report,
+		// which MRI prints too, is not the subject here).
+		{"failed_owner_releases_mutex", `Thread.report_on_exception = false
+m = Mutex.new
 t = Thread.new { m.lock; raise "boom" }
 begin; t.join; rescue RuntimeError; end
 m.lock
@@ -359,9 +361,13 @@ begin; t.join; rescue RuntimeError => e; puts "delivered on exit: #{e.message}";
 // The flag was previously stored by its setter and read by its getter and by
 // nothing else: a declared field equal to its own default, which no program could
 // tell from the feature being absent.
+//
+// Every program silences report_on_exception: the stderr report MRI also prints
+// for these threads is TestThreadReportOnException's subject, not this one's.
 func TestAbortOnExceptionInterruptsMainThread(t *testing.T) {
 	cases := []struct{ name, src, want string }{
-		{"class_level_flag", `Thread.abort_on_exception = true
+		{"class_level_flag", `Thread.report_on_exception = false
+Thread.abort_on_exception = true
 begin
   Thread.new { raise "boom" }
   sleep 5
@@ -369,7 +375,8 @@ begin
 rescue RuntimeError => e
   puts "interrupted: #{e.message}"
 end`, "interrupted: boom\n"},
-		{"per_thread_flag", `begin
+		{"per_thread_flag", `Thread.report_on_exception = false
+begin
   t = Thread.new { sleep 0.05; raise "later" }
   t.abort_on_exception = true
   sleep 5
@@ -378,7 +385,8 @@ rescue RuntimeError => e
   puts "interrupted: #{e.message}"
 end`, "interrupted: later\n"},
 		// The exception the main thread sees is the very object the thread raised.
-		{"same_exception_object", `exc = RuntimeError.new("shared")
+		{"same_exception_object", `Thread.report_on_exception = false
+exc = RuntimeError.new("shared")
 Thread.abort_on_exception = true
 begin
   Thread.new { raise exc }

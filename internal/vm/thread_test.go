@@ -25,8 +25,8 @@ func TestThread(t *testing.T) {
 		{`Thread.pass; p :passed`, ":passed\n"},
 
 		// Exception in a thread is re-raised on join, and changes its status.
-		{`t = Thread.new { raise "boom" }; begin; t.join; rescue => e; p e.message; end`, "\"boom\"\n"},
-		{`t = Thread.new { raise "x" }; begin; t.join; rescue; end; p t.status`, "nil\n"},
+		{`Thread.report_on_exception = false; t = Thread.new { raise "boom" }; begin; t.join; rescue => e; p e.message; end`, "\"boom\"\n"},
+		{`Thread.report_on_exception = false; t = Thread.new { raise "x" }; begin; t.join; rescue; end; p t.status`, "nil\n"},
 
 		// Mutex.
 		{`p [Mutex.equal?(Thread::Mutex), Queue.equal?(Thread::Queue)]`, "[true, true]\n"},
