@@ -35,6 +35,17 @@ type Set struct {
 	// answered vm.cSet for every *Set, so honouring the receiver in those two
 	// constructors would have changed nothing observable.
 	cls *RClass
+	// frozen records Object#freeze. set.c keeps no flag of its own: the object's
+	// FL_FREEZE bit is what rb_check_frozen reads at the top of every mutator.
+	frozen bool
+}
+
+// checkFrozen is rb_check_frozen(set), which set.c calls before touching the
+// table in every mutator, ahead of the iteration check.
+func (s *Set) checkFrozen(vm *VM) {
+	if s.frozen {
+		vm.raiseFrozen(s)
+	}
 }
 
 // checkIter raises the RuntimeError MRI raises when a Set is structurally
@@ -187,17 +198,26 @@ func (vm *VM) registerSet() {
 	d := func(name string, fn NativeFn) { vm.cSet.define(name, fn) }
 	self := func(v object.Value) *Set { return v.(*Set) }
 
-	d("add", func(_ *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
+	d("add", func(vm *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
 		s := self(v)
+		s.checkFrozen(vm)
 		s.checkIter("add to set")
 		s.add(args[0])
 		return s
 	})
-	d("delete", func(_ *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
+	d("delete", func(vm *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
 		s := self(v)
+		s.checkFrozen(vm)
 		s.checkIter("delete from set")
 		s.delete(args[0])
 		return s
+	})
+	// __check_frozen lets a prelude mutator run rb_check_frozen before it looks
+	// at the members, as set.c's query mutators (add?, delete?) and block
+	// mutators (delete_if, keep_if) do; returns self.
+	d("__check_frozen", func(vm *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
+		self(v).checkFrozen(vm)
+		return v
 	})
 	d("include?", func(_ *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
 		return object.Bool(self(v).has(args[0]))
@@ -205,8 +225,9 @@ func (vm *VM) registerSet() {
 	d("size", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
 		return object.IntValue(int64(self(v).size()))
 	})
-	d("clear", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
+	d("clear", func(vm *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
 		s := self(v)
+		s.checkFrozen(vm)
 		s.checkIter("clear set")
 		s.h.Clear()
 		return s
@@ -227,8 +248,14 @@ func (vm *VM) registerSet() {
 
 	// compare_by_identity switches membership to object identity and rehashes the
 	// existing members; returns self. compare_by_identity? reports the flag.
-	d("compare_by_identity", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
+	d("compare_by_identity", func(vm *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
 		s := self(v)
+		// set_i_compare_by_identity returns early when the flag is already set;
+		// only the reset (set_reset_table_with_type) checks frozen.
+		if s.h.Identity {
+			return s
+		}
+		s.checkFrozen(vm)
 		s.h.CompareByIdentity()
 		return s
 	})
@@ -239,8 +266,9 @@ func (vm *VM) registerSet() {
 	// __replace_cbi(flag) empties the Set and sets its compare_by_identity flag to
 	// flag, returning self. The prelude's #replace / #map! / #flatten! use it to
 	// reset contents while controlling whether the identity flag is retained.
-	d("__replace_cbi", func(_ *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
+	d("__replace_cbi", func(vm *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
 		s := self(v)
+		s.checkFrozen(vm)
 		s.checkIter("modify set")
 		s.h.Clear()
 		s.h.Identity = args[0].Truthy()

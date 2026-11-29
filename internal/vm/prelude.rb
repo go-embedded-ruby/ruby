@@ -1298,11 +1298,15 @@ class Set
 
   # add? / delete? are the query mutators: like #add / #delete but returning nil
   # when the member was already present / already absent (no change), else self.
+  # Both check frozen FIRST, as set_i_add_p / set_i_delete_p call rb_check_frozen
+  # before looking: a frozen Set refuses even a call that would change nothing.
   def add?(o)
+    __check_frozen
     include?(o) ? nil : add(o)
   end
 
   def delete?(o)
+    __check_frozen
     include?(o) ? delete(o) : nil
   end
 
@@ -1456,14 +1460,18 @@ class Set
 
   # delete_if / keep_if : remove members for which the block is truthy / falsy,
   # always returning self (an Enumerator without a block).
+  # The frozen check comes after the enumerator return and before the first
+  # yield, as in set_i_delete_if / set_i_keep_if (and so select! / reject!).
   def delete_if(&block)
     return enum_for(:delete_if) { size } unless block
+    __check_frozen
     to_a.each { |o| delete(o) if block.call(o) }
     self
   end
 
   def keep_if(&block)
     return enum_for(:keep_if) { size } unless block
+    __check_frozen
     to_a.each { |o| delete(o) unless block.call(o) }
     self
   end
