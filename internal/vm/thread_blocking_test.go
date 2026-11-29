@@ -212,8 +212,11 @@ p t.join(0.05)
 t.kill
 p t.join(5).equal?(t)`, "nil\ntrue\n"},
 		// An unhandled exception WITHOUT abort_on_exception does not reach the main
-		// thread: its sleep runs to completion, as in MRI.
-		{"no_abort_does_not_interrupt_main", `Thread.new { raise "boom" }
+		// thread: its sleep runs to completion, as in MRI. (Its death report, which
+		// MRI writes to $stderr and this harness folds into the output, is
+		// report_on_exception's business and is switched off here and below.)
+		{"no_abort_does_not_interrupt_main", `Thread.report_on_exception = false
+Thread.new { raise "boom" }
 sleep 0.2
 puts "main survived"`, "main survived\n"},
 		// The relock at the end of ConditionVariable#wait / Mutex#sleep is
@@ -310,7 +313,8 @@ end`, "deadlock; recursive locking\n"},
 		// Until this case existed, that arm of the loop was reached only through the
 		// uninterruptible relock, whose timing decides whether the waiter is parked
 		// when the kill lands. A gate that reads coverage on the unlucky run fails.
-		{"masked_raise_reaches_a_mutex_wait", `m = Mutex.new
+		{"masked_raise_reaches_a_mutex_wait", `Thread.report_on_exception = false
+m = Mutex.new
 m.lock
 t = Thread.new do
   Thread.handle_interrupt(RuntimeError => :never) do
@@ -330,7 +334,8 @@ rescue RuntimeError => e
 end`, "lock acquired normally\ndelivered on exit: masked\n"},
 		// A raise masked by Thread.handle_interrupt(:never) does not end the wait it
 		// arrives during — the wait goes back to sleep, as do_mutex_lock's loop does.
-		{"masked_raise_does_not_end_the_wait", `q = Queue.new
+		{"masked_raise_does_not_end_the_wait", `Thread.report_on_exception = false
+q = Queue.new
 t = Thread.new do
   Thread.handle_interrupt(RuntimeError => :never) do
     q.pop
