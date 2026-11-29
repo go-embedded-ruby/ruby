@@ -488,15 +488,10 @@ func (vm *VM) registerFileStat() {
 		if !ok {
 			return object.NilV
 		}
-		a, b := self(v).fi.ModTime().Unix(), other.fi.ModTime().Unix()
-		switch {
-		case a < b:
-			return object.IntValue(-1)
-		case a > b:
-			return object.IntValue(1)
-		default:
-			return object.IntValue(0)
-		}
+		// rb_stat_cmp (file.c) compares the two stat_mtimespec values, seconds
+		// then nanoseconds. Comparing whole seconds made two files written within
+		// one second compare equal, so neither < nor > held where MRI's did.
+		return object.IntValue(int64(self(v).fi.ModTime().Compare(other.fi.ModTime())))
 	})
 	// Special mode bits, read straight off the file mode.
 	d("setuid?", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
