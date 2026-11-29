@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestFileMetaOps covers File.chmod/chown/lchown/utime/umask and the access
@@ -62,7 +63,7 @@ func TestFileMetaOpsErrors(t *testing.T) {
 	defer restoreFileSeams()
 	failMode := func(string, os.FileMode) error { return os.ErrNotExist }
 	failOwn := func(string, int, int) error { return os.ErrNotExist }
-	failTimes := func(string, int64, int64) error { return os.ErrNotExist }
+	failTimes := func(string, time.Time, time.Time) error { return os.ErrNotExist }
 
 	fileChmod = failMode
 	fileChown = failOwn

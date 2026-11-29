@@ -79,64 +79,18 @@ func (vm *VM) registerProcess() {
 		return args[0]
 	})
 
-	def("clock_gettime", func(_ *VM, _ object.Value, args []object.Value, _ *Proc) object.Value {
-		clk := intArg(args[0])
-		var d time.Duration
-		switch clk {
-		case clockMonotonic:
-			d = processMonoNow().Sub(processClockEpoch)
-		default: // CLOCK_REALTIME and any other clock -> wall clock since the epoch
-			now := processMonoNow()
-			d = time.Duration(now.UnixNano())
-		}
-		return clockGettimeUnit(d, args)
+	def("clock_gettime", func(vm *VM, _ object.Value, args []object.Value, _ *Proc) object.Value {
+		return vm.clockGettime(args)
 	})
-
-	mod.consts["CLOCK_REALTIME"] = object.IntValue(clockRealtime)
-	vm.consts["Process::CLOCK_REALTIME"] = object.IntValue(clockRealtime)
-	mod.consts["CLOCK_MONOTONIC"] = object.IntValue(clockMonotonic)
-	vm.consts["Process::CLOCK_MONOTONIC"] = object.IntValue(clockMonotonic)
+	vm.defineClockConsts(mod)
 
 	vm.defineProcessExit(def) // unconditional: Init_process declares these on every platform
 	vm.registerProcessPosix(mod, def)
 	vm.registerProcessResiduals(mod, def)
 }
 
-// Clock identifiers match the Linux/macOS values MRI exposes (CLOCK_REALTIME=0,
-// CLOCK_MONOTONIC=6 on Darwin); only the relative ordering matters to callers,
-// who pass the constant straight back.
-const (
-	clockRealtime    = 0
-	clockMonotonic   = 6
-	processMaxGroups = 16
-)
-
-// clockGettimeUnit converts a duration to the requested unit symbol (default
-// :float_second), matching Process.clock_gettime's unit argument.
-func clockGettimeUnit(d time.Duration, args []object.Value) object.Value {
-	unit := "float_second"
-	if len(args) > 1 {
-		if s, ok := args[1].(object.Symbol); ok {
-			unit = string(s)
-		}
-	}
-	switch unit {
-	case "nanosecond":
-		return object.IntValue(d.Nanoseconds())
-	case "microsecond":
-		return object.IntValue(d.Microseconds())
-	case "millisecond":
-		return object.IntValue(d.Milliseconds())
-	case "second":
-		return object.IntValue(int64(d.Seconds()))
-	case "float_microsecond":
-		return object.Float(float64(d.Nanoseconds()) / 1e3)
-	case "float_millisecond":
-		return object.Float(float64(d.Nanoseconds()) / 1e6)
-	default: // float_second
-		return object.Float(d.Seconds())
-	}
-}
+// The clock ids are per platform (process_clock_<goos>.go).
+const processMaxGroups = 16
 
 // Identity seams over the os package so tests can drive every branch without
 // depending on the host's actual uid/gid/groups.
@@ -615,18 +569,10 @@ func (vm *VM) registerProcessResiduals(mod *RClass, def func(string, NativeFn)) 
 	vm.registerProcessIdentityModules(mod)
 	vm.registerProcessTms(mod, def)
 
-	// clock_getres(clock, unit = :float_second). The three documented symbolic
-	// clocks have fixed resolutions; the numeric clocks report the 1µs this
-	// host's clock_getres(2) does, which is what MRI answers on Linux and Darwin.
-	def("clock_getres", func(_ *VM, _ object.Value, args []object.Value, _ *Proc) object.Value {
-		if len(args) == 0 {
-			raise("ArgumentError", "wrong number of arguments (given 0, expected 1..2)")
-		}
-		res := time.Microsecond
-		if sym, ok := args[0].(object.Symbol); ok && string(sym) == "TIME_BASED_CLOCK_REALTIME" {
-			res = time.Second
-		}
-		return clockGettimeUnit(res, args)
+	// clock_getres(clock, unit = :float_second): rb_clock_getres, in
+	// process_clock.go with clock_gettime.
+	def("clock_getres", func(vm *VM, _ object.Value, args []object.Value, _ *Proc) object.Value {
+		return vm.clockGetres(args)
 	})
 
 	// argv0 is the name the main script was given, frozen, and the SAME object on

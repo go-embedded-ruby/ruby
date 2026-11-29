@@ -115,7 +115,8 @@ func TestProcessStdlib(t *testing.T) {
 		{"maxgroups", `p Process.maxgroups`, "16\n"},
 		{"maxgroups_set", `p(Process.maxgroups = 1024)`, "1024\n"},
 		{"clock_realtime_const", `p Process::CLOCK_REALTIME`, "0\n"},
-		{"clock_monotonic_const", `p Process::CLOCK_MONOTONIC`, "6\n"},
+		// The host's own clockid_t: 1 on Linux, 6 on Darwin (#705).
+		{"clock_monotonic_const", `p Process::CLOCK_MONOTONIC == (RUBY_PLATFORM.include?("linux") ? 1 : 6)`, "true\n"},
 		{"clock_default", `p Process.clock_gettime(Process::CLOCK_MONOTONIC).class`, "Float\n"},
 		{"clock_realtime", `p Process.clock_gettime(Process::CLOCK_REALTIME).class`, "Float\n"},
 		{"clock_float_second", `p Process.clock_gettime(Process::CLOCK_MONOTONIC, :float_second).class`, "Float\n"},

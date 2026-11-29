@@ -9,6 +9,7 @@ package vm
 import (
 	"errors"
 	"io/fs"
+	"time"
 )
 
 // chrootFn / lutimesFn are unsupported on Windows: Dir.chroot and File.lutime are
@@ -17,7 +18,7 @@ import (
 // operation as unsupported.
 var (
 	chrootFn  = func(string) error { return errors.ErrUnsupported }
-	lutimesFn = func(string, int64, int64) error { return errors.ErrUnsupported }
+	lutimesFn = func(string, time.Time, time.Time) error { return errors.ErrUnsupported }
 )
 
 // statSys is the Windows counterpart of the Unix syscall.Stat_t extraction.

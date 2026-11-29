@@ -111,6 +111,13 @@ func mathBignumRange() int {
 // "float ... out of range of integer", while a value that fits a long but not a
 // C int reports "integer ... too big/small to convert to 'int'".
 func mathFloatToInt(f float64) int {
+	return mathInt32(floatToLong(f))
+}
+
+// floatToLong is rb_num2long's Float stage: NaN, ±Inf and anything beyond a
+// machine long are "float ... out of range of integer", the rest truncates
+// toward zero.
+func floatToLong(f float64) int64 {
 	if math.IsNaN(f) {
 		raise("RangeError", "float NaN out of range of integer")
 	}
@@ -124,7 +131,7 @@ func mathFloatToInt(f float64) int {
 	if f >= 9223372036854775808.0 || f < -9223372036854775808.0 {
 		raise("RangeError", "float %v out of range of integer", f)
 	}
-	return mathInt32(int64(math.Trunc(f)))
+	return int64(math.Trunc(f))
 }
 
 // registerMath installs the Math module, its constants and its functions.

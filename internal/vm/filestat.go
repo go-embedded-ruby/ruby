@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	stdtime "time"
 
 	"github.com/go-embedded-ruby/ruby/internal/object"
 )
@@ -24,12 +25,16 @@ type statFields struct {
 	rdev, blocks                       int64
 	hasSys                             bool
 	// atime/ctime/btime are the stat struct's access, status-change and birth
-	// times in whole seconds, filled by statTimestamps rather than by the
-	// build-tagged statSys: the FIELDS are spelled differently per platform
+	// timespecs, seconds AND nanoseconds, filled by statTimestamps rather than by
+	// the build-tagged statSys: the FIELDS are spelled differently per platform
 	// (Linux's Atim vs the BSDs' Atimespec) but reading them is one shared rule,
 	// so it lives in the shared file where the POSIX lanes can cover it.
 	// hasBtime is false where the platform has no creation time at all.
-	atime, ctime, btime int64
+	//
+	// They were int64 seconds, and a carrier that cannot hold the precision
+	// drops it at every use: mtime.nsec read 0 where MRI reads the file's
+	// nanoseconds (#705).
+	atime, ctime, btime stdtime.Time
 	hasBtime            bool
 }
 
@@ -74,7 +79,7 @@ func (s *FileStat) Inspect() string {
 		{"blksize", strconv.FormatInt(s.sys.blksize, 10)},
 		{"blocks", s.blocksValue().Inspect()},
 		{"atime", statTime(s.sys.atime).Inspect()},
-		{"mtime", statTime(s.fi.ModTime().Unix()).Inspect()},
+		{"mtime", statTime(s.fi.ModTime()).Inspect()},
 		{"ctime", statTime(s.sys.ctime).Inspect()},
 	} {
 		if b.Len() > len("#<File::Stat ") {
@@ -129,42 +134,44 @@ func newFileStat(fi fs.FileInfo, path string) *FileStat {
 // one the platform provides, and leaves the value at the modification time when
 // there is none, which is what rbgo reported for every platform before.
 func statTimestamps(fi fs.FileInfo, sf statFields) statFields {
-	mtime := fi.ModTime().Unix()
+	mtime := fi.ModTime()
 	sys := fi.Sys()
 	sf.atime, sf.ctime = mtime, mtime
-	if sec, ok := statTimeField(sys, "Atim", "Atimespec"); ok {
-		sf.atime = sec
+	if ts, ok := statTimeField(sys, "Atim", "Atimespec"); ok {
+		sf.atime = ts
 	}
-	if sec, ok := statTimeField(sys, "Ctim", "Ctimespec"); ok {
-		sf.ctime = sec
+	if ts, ok := statTimeField(sys, "Ctim", "Ctimespec"); ok {
+		sf.ctime = ts
 	}
 	// The creation time exists on the BSDs and macOS (Birthtimespec) and on
 	// Windows; Linux's struct stat has none without statx, and MRI raises
 	// NotImplementedError there, so its absence is recorded rather than faked.
-	if sec, ok := statTimeField(sys, "Birthtimespec", "Btim", "CreationTime"); ok {
-		sf.btime, sf.hasBtime = sec, true
+	if ts, ok := statTimeField(sys, "Birthtimespec", "Btim", "CreationTime"); ok {
+		sf.btime, sf.hasBtime = ts, true
 	}
 	return sf
 }
 
-// statTimeField reads the whole seconds of the first timespec field of sys (a
-// pointer to the platform's stat struct) that carries one of the given names. It
-// works by reflection because the field names are platform-specific; a field
-// that is not a struct with an integer Sec member is ignored, so a platform
-// whose Sys() is some unrelated value simply reports nothing.
-func statTimeField(sys any, names ...string) (int64, bool) {
+// statTimeField reads the first timespec field of sys (a pointer to the
+// platform's stat struct) that carries one of the given names, seconds and
+// nanoseconds, as MRI's stat_atimespec & co. do. It works by reflection because
+// the field names are platform-specific; a field that is not a struct with an
+// integer Sec member is ignored, so a platform whose Sys() is some unrelated
+// value simply reports nothing. A timespec with no integer Nsec member keeps
+// whole seconds.
+func statTimeField(sys any, names ...string) (stdtime.Time, bool) {
 	if sys == nil {
-		return 0, false
+		return stdtime.Time{}, false
 	}
 	v := reflect.ValueOf(sys)
 	for v.Kind() == reflect.Pointer {
 		if v.IsNil() {
-			return 0, false
+			return stdtime.Time{}, false
 		}
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct {
-		return 0, false
+		return stdtime.Time{}, false
 	}
 	for _, name := range names {
 		f := v.FieldByName(name)
@@ -172,11 +179,16 @@ func statTimeField(sys any, names ...string) (int64, bool) {
 			continue
 		}
 		sec := f.FieldByName("Sec")
-		if sec.IsValid() && sec.CanInt() {
-			return sec.Int(), true
+		if !sec.IsValid() || !sec.CanInt() {
+			continue
 		}
+		var nsec int64
+		if ns := f.FieldByName("Nsec"); ns.IsValid() && ns.CanInt() {
+			nsec = ns.Int()
+		}
+		return stdtime.Unix(sec.Int(), nsec), true
 	}
-	return 0, false
+	return stdtime.Time{}, false
 }
 
 // modeBits returns the full MRI-style st_mode: the permission and setuid/setgid/
@@ -333,9 +345,40 @@ func devPart(s *FileStat, dev int64, part func(int64) int64) object.Value {
 	return object.IntValue(part(dev))
 }
 
-// statTime wraps a stat timestamp as a Ruby Time (whole-second resolution, like
-// the rest of rbgo's Time surface).
-func statTime(unix int64) *Time { return unixTime(unix) }
+// statTime wraps a stat timestamp as a Ruby Time in the LOCAL zone with its
+// nanoseconds, which is MRI's stat_time: rb_time_nano_new(sec, nsec) builds a
+// local Time. It went through unixTime, which builds whole-second UTC, so
+// mtime.utc? was true and mtime.nsec 0 where MRI answers false and the file's
+// nanoseconds (#705).
+func statTime(t stdtime.Time) *Time { return &Time{t: t.In(localLoc())} }
+
+// statForTime stats path for File.mtime & co. (following symlinks), raising
+// Errno::ENOENT with the calling method's own marker, as MRI names
+// rb_file_s_mtime / rb_file_s_atime / … in the message.
+func statForTime(path, marker string) *FileStat {
+	fi, err := osStat(path)
+	if err != nil {
+		raise("Errno::ENOENT", "No such file or directory @ %s - %s", marker, path)
+	}
+	return newFileStat(fi, path)
+}
+
+// timeOf answers one of the four stat times by name. birthtime raises where the
+// platform records no creation time (Linux without statx), with MRI's message.
+func (s *FileStat) timeOf(name string) object.Value {
+	switch name {
+	case "atime":
+		return statTime(s.sys.atime)
+	case "ctime":
+		return statTime(s.sys.ctime)
+	case "birthtime":
+		if !s.sys.hasBtime {
+			raise("NotImplementedError", "birthtime() function is unimplemented")
+		}
+		return statTime(s.sys.btime)
+	}
+	return statTime(s.fi.ModTime())
+}
 
 // osStat / osLstat / osReadlink are seams over os.Stat / os.Lstat / os.Readlink
 // so the missing-path and unreadable-link error branches are reachable without
@@ -469,7 +512,7 @@ func (vm *VM) registerFileStat() {
 		return object.NilV
 	})
 	d("mtime", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
-		return statTime(self(v).fi.ModTime().Unix())
+		return self(v).timeOf("mtime")
 	})
 	// File::Stat#inspect — see FileStat.Inspect, which Kernel#p reaches too.
 	d("inspect", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
@@ -478,10 +521,10 @@ func (vm *VM) registerFileStat() {
 	// ctime/atime are the stat struct's own st_ctime / st_atime (statTimestamps),
 	// falling back to the modification time on a platform that reports neither.
 	d("ctime", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
-		return statTime(self(v).sys.ctime)
+		return self(v).timeOf("ctime")
 	})
 	d("atime", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
-		return statTime(self(v).sys.atime)
+		return self(v).timeOf("atime")
 	})
 	d("<=>", func(_ *VM, v object.Value, args []object.Value, _ *Proc) object.Value {
 		other, ok := args[0].(*FileStat)
@@ -555,11 +598,7 @@ func (vm *VM) registerFileStat() {
 	// statx, and MRI raises NotImplementedError there with exactly this message,
 	// so the absence is reported rather than faked.
 	d("birthtime", func(_ *VM, v object.Value, _ []object.Value, _ *Proc) object.Value {
-		s := self(v)
-		if !s.sys.hasBtime {
-			raise("NotImplementedError", "birthtime() function is unimplemented")
-		}
-		return statTime(s.sys.btime)
+		return self(v).timeOf("birthtime")
 	})
 
 	// File.stat / File.lstat class methods on the File class.
@@ -593,6 +632,20 @@ func (vm *VM) registerFileStat() {
 	}
 	cFile.define("stat", statOfStream(true))
 	cFile.define("lstat", statOfStream(false))
+
+	// File#mtime / #atime / #ctime / #birthtime: the open stream's own stat
+	// times (rb_file_mtime & co. fstat the descriptor), defined on File itself
+	// with arity 0. rbgo had none of the four as instance methods, so
+	// File.new(f).mtime was a NoMethodError. A closed stream raises IOError.
+	for _, name := range []string{"mtime", "atime", "ctime", "birthtime"} {
+		cFile.defineArgc(name, 0, func(_ *VM, self object.Value, _ []object.Value, _ *Proc) object.Value {
+			o := self.(*IOObj)
+			if o.closed {
+				raise("IOError", "closed stream")
+			}
+			return statOrRaise(o.path, true).timeOf(name)
+		})
+	}
 
 	vm.registerFileTest()
 

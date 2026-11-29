@@ -222,14 +222,22 @@ func TestFileLevelPredicates(t *testing.T) {
 			t.Errorf("src=%q got=%q want=%q", c.src, got, c.want)
 		}
 	}
-	// atime/ctime/birthtime on a missing path raise Errno::ENOENT; birthtime on an
-	// existing file raises NotImplementedError.
+	// atime/ctime/birthtime on a missing path raise Errno::ENOENT. birthtime on an
+	// existing file answers exactly what File::Stat#birthtime does on this host:
+	// a Time where the stat struct carries one (Darwin, as MRI 4.0.10 there), a
+	// NotImplementedError where it does not. It used to raise everywhere (#705).
 	for _, expr := range []string{`File.atime("/no/x")`, `File.ctime("/no/x")`, `File.birthtime("/no/x")`} {
 		if got := runFSErr(t, expr); got != "Errno::ENOENT" {
 			t.Errorf("%s: got %q want Errno::ENOENT", expr, got)
 		}
 	}
-	if got := runFSErr(t, `File.birthtime("`+reg+`")`); got != "NotImplementedError" {
-		t.Errorf("File.birthtime(existing): got %q want NotImplementedError", got)
+	if got := runFS(t, `r = ->(&b) { b.call rescue $!.class }
+p r.call { File.birthtime("`+reg+`") } == r.call { File.stat("`+reg+`").birthtime }`); got != "true\n" {
+		t.Errorf("File.birthtime(existing) disagrees with File::Stat#birthtime: %q", got)
+	}
+	if runtime.GOOS == "darwin" {
+		if got := runFS(t, `p File.birthtime("`+reg+`").class`); got != "Time\n" {
+			t.Errorf("File.birthtime on Darwin: got %q want Time", got)
+		}
 	}
 }
