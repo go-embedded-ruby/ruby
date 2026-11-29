@@ -336,6 +336,8 @@ func (vm *VM) bootstrap() {
 			}
 		case *RClass:
 			o.frozen = true
+		case *Set:
+			o.frozen = true
 		case *Regexp:
 			// isFrozen has read Regexp.frozen all along and freeze never wrote it,
 			// so `Regexp.new("a").freeze.frozen?` answered false where MRI says
@@ -11439,6 +11441,8 @@ func isFrozen(v object.Value) bool {
 		return x.Frozen
 	case *Regexp:
 		return x.frozen
+	case *Set:
+		return x.frozen
 	case *RObject:
 		return x.frozen
 	case *RClass:
@@ -11511,6 +11515,8 @@ func explicitlyFrozen(v object.Value) bool {
 	case *object.Hash:
 		return x.Frozen
 	case *Regexp:
+		return x.frozen
+	case *Set:
 		return x.frozen
 	case *RObject:
 		return x.frozen
