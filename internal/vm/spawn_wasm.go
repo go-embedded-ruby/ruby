@@ -47,8 +47,11 @@ var (
 	procSetpgid     func(pid, pgid int) error
 	procGetsid      func(pid int) (int, error)
 	procKill        func(pid, sig int) error
-	procRusage      func() (utime, stime float64)
 )
+
+// procRusage reports no CPU time: wasm has no getrusage, as Plan 9 has none.
+// It was left nil, so the CPU-time clocks were a nil dereference here.
+var procRusage = func() (utime, stime float64) { return 0, 0 }
 
 // runSpawnProc has no meaning under wasm (no subprocesses), so Process.spawn
 // raises NotImplementedError there rather than silently succeeding.

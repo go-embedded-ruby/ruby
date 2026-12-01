@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io/fs"
 	"syscall"
+	"time"
 )
 
 // chrootFn / lutimesFn are unsupported under GOARCH=wasm: Dir.chroot and
@@ -18,7 +19,7 @@ import (
 // shared dir.go / file.go code references.
 var (
 	chrootFn  = func(string) error { return errors.ErrUnsupported }
-	lutimesFn = func(string, int64, int64) error { return errors.ErrUnsupported }
+	lutimesFn = func(string, time.Time, time.Time) error { return errors.ErrUnsupported }
 )
 
 // statSys is the GOARCH=wasm counterpart of the Unix syscall.Stat_t extraction.

@@ -31,23 +31,37 @@ type fakeStat struct {
 // spelling, the BSD spelling, a name the struct does not carry, a name whose
 // field is not a struct, a non-struct argument, a nil pointer and a nil value.
 func TestStatTimeField(t *testing.T) {
-	st := &fakeStat{Atim: fakeTimespec{Sec: 11}, Ctimespec: fakeTimespec{Sec: 22}, Birthtimespec: fakeTimespec{Sec: 33}}
+	// The nanoseconds are carried too: a seconds-only carrier dropped them (#705).
+	st := &fakeStat{Atim: fakeTimespec{Sec: 11, Nsec: 7}, Ctimespec: fakeTimespec{Sec: 22, Nsec: 999_999_999}, Birthtimespec: fakeTimespec{Sec: 33}}
 	for _, c := range []struct {
 		names   []string
-		want    int64
+		want    time.Time
 		wantOk  bool
 		comment string
 	}{
-		{[]string{"Atim", "Atimespec"}, 11, true, "the Linux spelling, found first"},
-		{[]string{"Ctim", "Ctimespec"}, 22, true, "the BSD spelling, found second"},
-		{[]string{"Birthtimespec", "Btim"}, 33, true, "a creation time"},
-		{[]string{"Mtim", "Mtimespec"}, 0, false, "a name the struct does not carry"},
-		{[]string{"NotATime"}, 0, false, "a field that is not a timespec"},
+		{[]string{"Atim", "Atimespec"}, time.Unix(11, 7), true, "the Linux spelling, found first"},
+		{[]string{"Ctim", "Ctimespec"}, time.Unix(22, 999_999_999), true, "the BSD spelling, found second"},
+		{[]string{"Birthtimespec", "Btim"}, time.Unix(33, 0), true, "a creation time"},
+		{[]string{"Mtim", "Mtimespec"}, time.Time{}, false, "a name the struct does not carry"},
+		{[]string{"NotATime"}, time.Time{}, false, "a field that is not a timespec"},
 	} {
 		got, ok := statTimeField(st, c.names...)
-		if got != c.want || ok != c.wantOk {
-			t.Errorf("%s: got %d,%v want %d,%v", c.comment, got, ok, c.want, c.wantOk)
+		if !got.Equal(c.want) || ok != c.wantOk {
+			t.Errorf("%s: got %v,%v want %v,%v", c.comment, got, ok, c.want, c.wantOk)
 		}
+	}
+	// A timespec with no integer Nsec member keeps its whole seconds.
+	type secOnly struct{ Sec int64 }
+	if got, ok := statTimeField(&struct{ Atim secOnly }{Atim: secOnly{Sec: 5}}, "Atim"); !ok || !got.Equal(time.Unix(5, 0)) {
+		t.Errorf("a seconds-only timespec: got %v,%v", got, ok)
+	}
+	// A struct with no Sec is skipped, and the next name is tried.
+	type noSec struct{ Nsec int64 }
+	if got, ok := statTimeField(&struct {
+		Atim      noSec
+		Atimespec fakeTimespec
+	}{Atimespec: fakeTimespec{Sec: 9, Nsec: 1}}, "Atim", "Atimespec"); !ok || !got.Equal(time.Unix(9, 1)) {
+		t.Errorf("a timespec without Sec must be skipped: got %v,%v", got, ok)
 	}
 	if _, ok := statTimeField(nil, "Atim"); ok {
 		t.Errorf("a nil Sys() must report nothing")
@@ -84,19 +98,32 @@ func (s stubInfo) Sys() any           { return s.sys }
 // modification time stands in and no creation time is recorded, so
 // File::Stat#birthtime raises the way MRI does on Linux.
 func TestStatTimestamps(t *testing.T) {
-	mod := time.Unix(500, 0)
+	mod := time.Unix(500, 42)
 	full := statTimestamps(stubInfo{mod: mod, sys: &fakeStat{
-		Atim: fakeTimespec{Sec: 1}, Ctimespec: fakeTimespec{Sec: 2}, Birthtimespec: fakeTimespec{Sec: 3},
+		Atim: fakeTimespec{Sec: 1, Nsec: 10}, Ctimespec: fakeTimespec{Sec: 2, Nsec: 20}, Birthtimespec: fakeTimespec{Sec: 3, Nsec: 30},
 	}}, statFields{})
-	if full.atime != 1 || full.ctime != 2 || full.btime != 3 || !full.hasBtime {
+	if !full.atime.Equal(time.Unix(1, 10)) || !full.ctime.Equal(time.Unix(2, 20)) || !full.btime.Equal(time.Unix(3, 30)) || !full.hasBtime {
 		t.Errorf("full stat: %+v", full)
 	}
 	bare := statTimestamps(stubInfo{mod: mod, sys: nil}, statFields{})
-	if bare.atime != 500 || bare.ctime != 500 {
+	if !bare.atime.Equal(mod) || !bare.ctime.Equal(mod) {
 		t.Errorf("a stat without timestamps must fall back to mtime: %+v", bare)
 	}
 	if bare.hasBtime {
 		t.Errorf("a stat without a creation time must not claim one")
+	}
+}
+
+// TestFileStatBirthtimeRecorded drives the other side of timeOf's birthtime
+// branch: a stat struct that carries a creation time answers it, nanoseconds
+// included. A Linux host never builds one (no statx here), so without this stub
+// the branch is covered on darwin only and the ubuntu coverage ratchet fails.
+func TestFileStatBirthtimeRecorded(t *testing.T) {
+	info := stubInfo{mod: time.Unix(7, 0), sys: &fakeStat{Birthtimespec: fakeTimespec{Sec: 3, Nsec: 30}}}
+	st := &FileStat{fi: info, sys: statTimestamps(info, statFields{})}
+	got, ok := New(nil).send(st, "birthtime", nil, nil).(*Time)
+	if !ok || !got.t.Equal(time.Unix(3, 30)) {
+		t.Errorf("birthtime with a recorded creation time = %v, want 3s+30ns", got)
 	}
 }
 

@@ -8,6 +8,8 @@ package vm
 
 import (
 	"os/exec"
+
+	"golang.org/x/sys/windows"
 )
 
 // runCaptured runs cmd on Windows, returning its combined output and exit code. A
@@ -87,8 +89,23 @@ var (
 	procSetpgid     func(pid, pgid int) error
 	procGetsid      func(pid int) (int, error)
 	procKill        func(pid, sig int) error
-	procRusage      func() (utime, stime float64)
 )
+
+// procRusage reports this process's user and system CPU time in seconds from
+// GetProcessTimes, which is where MRI's Windows clock() and Process.times read
+// it (win32/win32.c). It was left nil here, so every CPU-time clock
+// (CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID, the one with no #ifdef guard) was a
+// nil dereference on Windows. A FILETIME duration counts 100 ns ticks.
+var procRusage = func() (utime, stime float64) {
+	var creation, exit, kernel, user windows.Filetime
+	if windows.GetProcessTimes(windows.CurrentProcess(), &creation, &exit, &kernel, &user) != nil {
+		return 0, 0
+	}
+	ticks := func(f windows.Filetime) float64 {
+		return float64(uint64(f.HighDateTime)<<32|uint64(f.LowDateTime)) / 1e7
+	}
+	return ticks(user), ticks(kernel)
+}
 
 // runSpawnProc runs one prepared child to completion (see spawn_native.go for
 // the shape and why it is a package var); the shell wrapper is cmd.exe here.

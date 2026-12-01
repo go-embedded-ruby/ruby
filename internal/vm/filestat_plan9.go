@@ -27,8 +27,8 @@ var chrootFn = func(string) error { return errors.ErrUnsupported }
 // lutimesFn sets a file's access and modification times. Plan 9 has no symbolic
 // links, so "without following a final link" is the same operation as
 // utime: os.Chtimes (a wstat of the Dir's Atime and Mtime).
-var lutimesFn = func(path string, atime, mtime int64) error {
-	return os.Chtimes(path, time.Unix(atime, 0), time.Unix(mtime, 0))
+var lutimesFn = func(path string, atime, mtime time.Time) error {
+	return os.Chtimes(path, atime, mtime)
 }
 
 // statSys extracts the stat fields from the *syscall.Dir os.FileInfo carries; see

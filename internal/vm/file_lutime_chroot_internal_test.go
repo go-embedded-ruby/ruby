@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // origChrootFn / origLutimesFn capture the platform seams so each test can
@@ -53,7 +54,7 @@ func TestFileLutime(t *testing.T) {
 		if got := runFS(t, `p (File.mtime("`+f+`").to_i == 1000000001)`); got != "true\n" {
 			t.Errorf("lutime mtime: got %q want true", got)
 		}
-		// nil atime/mtime means the current time (timeArgUnixOrNow nil branch).
+		// nil atime/mtime means the current time (utimeArgOrNow nil branch).
 		if got := runFS(t, `File.lutime(nil, nil, "`+f+`"); p ((Time.now.to_i - File.mtime("`+f+`").to_i).abs < 5)`); got != "true\n" {
 			t.Errorf("lutime nil: got %q want true", got)
 		}
@@ -65,7 +66,7 @@ func TestFileLutime(t *testing.T) {
 	}
 
 	// Error branch: a failing seam maps to Errno::ENOENT.
-	lutimesFn = func(string, int64, int64) error { return os.ErrNotExist }
+	lutimesFn = func(string, time.Time, time.Time) error { return os.ErrNotExist }
 	if got := runFSErr(t, `File.lutime(0, 0, "x")`); got != "Errno::ENOENT" {
 		t.Errorf("lutime err: got %q want Errno::ENOENT", got)
 	}

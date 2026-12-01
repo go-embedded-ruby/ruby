@@ -9,6 +9,7 @@ package vm
 import (
 	"io/fs"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -28,11 +29,9 @@ var (
 	// symbolic link — utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW), the
 	// no-follow that distinguishes File.lutime from File.utime (file.c
 	// utime_internal passes follow=TRUE, which maps to AT_SYMLINK_NOFOLLOW).
-	lutimesFn = func(path string, atime, mtime int64) error {
-		ts := []unix.Timespec{
-			unix.NsecToTimespec(atime * int64(1e9)),
-			unix.NsecToTimespec(mtime * int64(1e9)),
-		}
+	// The times keep their nanoseconds (#705): a seconds carrier truncated them.
+	lutimesFn = func(path string, atime, mtime time.Time) error {
+		ts := []unix.Timespec{unix.NsecToTimespec(atime.UnixNano()), unix.NsecToTimespec(mtime.UnixNano())}
 		return unix.UtimesNanoAt(unix.AT_FDCWD, path, ts, unix.AT_SYMLINK_NOFOLLOW)
 	}
 )

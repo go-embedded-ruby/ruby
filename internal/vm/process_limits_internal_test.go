@@ -392,11 +392,13 @@ p Process.times.utime > u`, "true\n"},
 		{`p Process.clock_getres(:GETTIMEOFDAY_BASED_CLOCK_REALTIME, :nanosecond)`, "1000\n"},
 		{`p Process.clock_getres(:TIME_BASED_CLOCK_REALTIME, :nanosecond)`, "1000000000\n"},
 		{`p Process.clock_getres(:GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID, :nanosecond)`, "1000\n"},
-		{`p Process.clock_getres(Process::CLOCK_REALTIME, :nanosecond)`, "1000\n"},
+		// The numeric clocks answer the host's clock_getres: 1000 ns on Darwin,
+		// 1 ns on Linux (#705), so only the bounds are portable.
+		{`p Process.clock_getres(Process::CLOCK_REALTIME, :nanosecond).between?(1, 1000)`, "true\n"},
 		// 1e-06 second, the same value and now the same spelling as MRI: the
 		// Float#inspect divergence this case used to document (1e-06 here,
 		// 1.0e-06 in MRI) is fixed in internal/object.
-		{`p Process.clock_getres(Process::CLOCK_MONOTONIC)`, "1.0e-06\n"},
+		{`p Process.clock_getres(:GETTIMEOFDAY_BASED_CLOCK_REALTIME)`, "1.0e-06\n"},
 		// argv0 is frozen and is the same object every time.
 		{`p [Process.argv0.is_a?(String), Process.argv0.frozen?, Process.argv0.equal?(Process.argv0)]`,
 			"[true, true, true]\n"},
