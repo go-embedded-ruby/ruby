@@ -327,6 +327,9 @@ func (vm *VM) bootstrap() {
 			o.Frozen = true
 		case *object.Hash:
 			o.Frozen = true
+		case *object.Range:
+			// Reached only by a #dup copy: every other Range is born frozen.
+			o.Frozen = true
 		case *RObject:
 			o.frozen = true
 			// Freezing an object also freezes an already-materialised singleton
@@ -3218,6 +3221,9 @@ func (vm *VM) bootstrap() {
 			lo, hi := args[0], args[1]
 			r := vm.newRange(lo, hi, len(args) == 3 && args[2].Truthy(), true)
 			if recv := self.(*RClass); recv != vm.cRange {
+				// range_init freezes only CLASS_OF(range) == rb_cRange; Range
+				// natives see this wrapped value as self (callNative).
+				r.Frozen = false
 				return &RObject{class: recv, ivars: map[string]object.Value{}, builtin: r}
 			}
 			return r
@@ -5683,21 +5689,34 @@ func (vm *VM) bootstrap() {
 	// Range.instance_method(:include?)), so it must share the same method entry.
 	defineBuiltinSecondName(vm.cRange, "member?", "include?")
 	// Range#initialize(begin, end, exclude_end = false) is the private initializer
-	// behind Range.new. On an already-constructed Range — a raw *object.Range
-	// literal / Range.new result, which is frozen — it raises FrozenError; on a
-	// freshly Range.allocate'd instance (an unfrozen RObject) it fills in the
-	// bounds. It enforces arity 2..3 (ArgumentError otherwise) and the same
-	// comparable-endpoints check as Range.new (a nil #<=> — e.g. two plain
-	// Objects — is an ArgumentError "bad value for range").
+	// behind Range.new, ported from range.c range_initialize → range_modify →
+	// range_init. range_modify raises FrozenError on a frozen receiver (every
+	// Range literal and Range.new result) and NameError "'initialize' called
+	// twice" on an unfrozen one that already has bounds (a #dup copy, a
+	// clone(freeze: false), an initialized subclass instance). On a freshly
+	// Range.allocate'd instance it fills in the bounds, then freezes the receiver
+	// when its class is exactly Range — range_init's `CLASS_OF(range) ==
+	// rb_cRange` — so a subclass instance stays unfrozen. It enforces arity
+	// 2..3 and the comparable-endpoints check of Range.new.
 	vm.cRange.defineArgc("initialize", -1, func(vm *VM, self object.Value, args []object.Value, _ *Proc) object.Value {
-		if _, raw := self.(*object.Range); raw || isFrozen(self) {
+		if isFrozen(self) {
 			vm.raiseFrozen(self)
+		}
+		ro, fresh := self.(*RObject)
+		if !fresh || ro.builtin != nil {
+			raise("NameError", "'initialize' called twice")
 		}
 		if len(args) < 2 || len(args) > 3 {
 			raise("ArgumentError", "wrong number of arguments (given %d, expected 2..3)", len(args))
 		}
 		lo, hi := args[0], args[1]
-		self.(*RObject).builtin = vm.newRange(lo, hi, len(args) == 3 && args[2].Truthy(), true)
+		rng := vm.newRange(lo, hi, len(args) == 3 && args[2].Truthy(), true)
+		// callNative hands Range natives the wrapped Range of a subclass instance
+		// as self, so its flag must say "not frozen" too, or a second initialize
+		// on it would read FrozenError instead of NameError.
+		rng.Frozen = ro.class == vm.cRange
+		ro.frozen = rng.Frozen
+		ro.builtin = rng
 		return object.NilV
 	})
 	vm.setInstanceVisibility(vm.cRange, "initialize", visPrivate)
@@ -11389,6 +11408,12 @@ func dupValue(v object.Value) object.Value {
 			h.Set(k, val)
 		}
 		return h
+	case *object.Range:
+		// rb_obj_dup copies the struct but not the frozen flag:
+		// (1..2).dup.frozen? is false on MRI 4.0.10.
+		cp := *x
+		cp.Frozen = false
+		return &cp
 	case *RObject:
 		ivars := make(map[string]object.Value, len(x.ivars))
 		for k, val := range x.ivars {
@@ -11440,6 +11465,8 @@ func isFrozen(v object.Value) bool {
 	case *object.Array:
 		return x.Frozen
 	case *object.Hash:
+		return x.Frozen
+	case *object.Range:
 		return x.Frozen
 	case *Regexp:
 		return x.frozen
@@ -11515,6 +11542,8 @@ func explicitlyFrozen(v object.Value) bool {
 	case *object.Array:
 		return x.Frozen
 	case *object.Hash:
+		return x.Frozen
+	case *object.Range:
 		return x.Frozen
 	case *Regexp:
 		return x.frozen

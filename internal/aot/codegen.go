@@ -197,7 +197,7 @@ func (g *gen) emit(pc int) (string, bool) {
 		if in.A == 1 {
 			excl = "true"
 		}
-		return line("s%d = &object.Range{Lo: s%d, Hi: s%d, Exclusive: %s}", d-2, d-2, d-1, excl), true
+		return line("s%d = object.NewRange(s%d, s%d, %s)", d-2, d-2, d-1, excl), true
 	case bytecode.OpGetIvar:
 		return line("s%d = getIvar(self, %q)", d, g.iseq.Names[in.A]), true
 	case bytecode.OpSetIvar:

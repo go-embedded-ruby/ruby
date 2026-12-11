@@ -1271,10 +1271,20 @@ func (h *Hash) ToS() string     { return h.repr() }
 func (h *Hash) Inspect() string { return h.repr() }
 func (h *Hash) Truthy() bool    { return true }
 
-// Range is Lo..Hi (Exclusive ? "...". A reference type; immutable in practice.
+// Range is Lo..Hi (Exclusive ? "...". A reference type; its bounds never change
+// after construction.
+//
+// Frozen is Ruby's frozen flag. MRI 3.0+ freezes every Range whose class is
+// exactly Range when range_init builds it (range.c: `if (CLASS_OF(range) ==
+// rb_cRange) rb_obj_freeze(range);`) -- a literal, Range.new, rb_range_new and a
+// Marshal load alike -- so NewRange sets it. It is a flag and not a constant
+// because #dup copies a Range WITHOUT its frozen state (rb_obj_dup), and
+// `(1..2).dup.frozen?` is false on 4.0.10; a Range subclass instance is an
+// RObject wrapping a Range and carries its own (unset) flag there.
 type Range struct {
 	Lo, Hi    Value
 	Exclusive bool
+	Frozen    bool
 }
 
 func (r *Range) sep() string {
@@ -1314,11 +1324,12 @@ func rangeEnd(v Value) string {
 }
 func (r *Range) Truthy() bool { return true }
 
-// NewRange returns a *Range spanning lo..hi (exclusive of hi when exclusive is
-// true), exactly like &Range{Lo: lo, Hi: hi, Exclusive: exclusive}. It is the
-// construction chokepoint for ranges entering a Value, mirroring NewArray.
+// NewRange returns a frozen *Range spanning lo..hi (exclusive of hi when
+// exclusive is true). It is the construction chokepoint for ranges entering a
+// Value, mirroring NewArray, and it freezes as MRI's range_init does for the
+// Range class itself.
 func NewRange(lo, hi Value, exclusive bool) *Range {
-	return &Range{Lo: lo, Hi: hi, Exclusive: exclusive}
+	return &Range{Lo: lo, Hi: hi, Exclusive: exclusive, Frozen: true}
 }
 
 // Bool is true or false.

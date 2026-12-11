@@ -137,7 +137,7 @@ func (vm *VM) e2eRange(self object.Value, args []object.Value, block *Proc) obje
 	var s0, s1 object.Value
 	s0 = object.IntValue(1)
 	s1 = l0
-	s0 = &object.Range{Lo: s0, Hi: s1, Exclusive: false}
+	s0 = object.NewRange(s0, s1, false)
 	return s0
 }
 
@@ -151,7 +151,7 @@ func (vm *VM) e2eRangeExcl(self object.Value, args []object.Value, block *Proc) 
 	var s0, s1 object.Value
 	s0 = object.IntValue(1)
 	s1 = l0
-	s0 = &object.Range{Lo: s0, Hi: s1, Exclusive: true}
+	s0 = object.NewRange(s0, s1, true)
 	return s0
 }
 
