@@ -203,7 +203,7 @@ func (s *mscope) emit(pc int) (string, bool) {
 		if in.A == 1 {
 			excl = "true"
 		}
-		return line("%s = &object.Range{Lo: %s, Hi: %s, Exclusive: %s}", s.sv(d-2), s.sv(d-2), s.sv(d-1), excl), true
+		return line("%s = object.NewRange(%s, %s, %s)", s.sv(d-2), s.sv(d-2), s.sv(d-1), excl), true
 	case bytecode.OpGetIvar:
 		return line("%s = getIvar(self, %q)", s.sv(d), s.iseq.Names[in.A]), true
 	case bytecode.OpSetIvar:
