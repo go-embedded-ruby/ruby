@@ -332,6 +332,12 @@ func (vm *VM) bootstrap() {
 			o.Frozen = true
 		case *RObject:
 			o.frozen = true
+			// An instance of a String/Array/Hash/Range subclass is ONE object in
+			// MRI, so rb_obj_freeze sets the flag that the value class's own
+			// mutators test (rb_check_frozen). Here callNative hands those
+			// mutators the wrapped value, so the wrapped value is frozen too:
+			// without it `S.new("a").freeze << "b"` appended.
+			freezeWrapped(o.builtin)
 			// Freezing an object also freezes an already-materialised singleton
 			// class, matching MRI (a lazily-created one stays unfrozen until used).
 			if o.singleton != nil {
@@ -8275,11 +8281,11 @@ func (vm *VM) deletedAffixLen(s *object.String, arg object.Value, suffix bool) i
 }
 
 // checkFrozen raises FrozenError when a mutator is applied to a frozen string,
-// stamping the string as the exception's #receiver (as MRI).
+// stamping the string -- or the String subclass instance wrapping it -- as the
+// exception's #receiver (as MRI).
 func (vm *VM) checkFrozen(s *object.String) {
 	if s.Frozen {
-		vm.raiseWithIvars("FrozenError", "can't modify frozen String: "+s.Inspect(),
-			map[string]object.Value{"@receiver": s})
+		vm.raiseFrozen(s)
 	}
 }
 
@@ -11389,6 +11395,21 @@ func (vm *VM) cloneSingleton(src, dst object.Value) {
 	vm.extSingletons[dst] = ns
 }
 
+// freezeWrapped sets the frozen flag of a subclass instance's wrapped value,
+// the flag its value class's mutators read. Any other value is left alone.
+func freezeWrapped(v object.Value) {
+	switch x := v.(type) {
+	case *object.String:
+		x.Frozen = true
+	case *object.Array:
+		x.Frozen = true
+	case *object.Hash:
+		x.Frozen = true
+	case *object.Range:
+		x.Frozen = true
+	}
+}
+
 func dupValue(v object.Value) object.Value {
 	switch x := v.(type) {
 	case *object.String:
@@ -11420,6 +11441,14 @@ func dupValue(v object.Value) object.Value {
 			ivars[k] = val
 		}
 		dup := &RObject{class: x.class, ivars: ivars}
+		// A String/Array/Hash/Range subclass instance carries its value in
+		// builtin. rb_obj_dup copies that value (unfrozen, like every dup), so
+		// the copy must hold its own: leaving builtin nil made every later
+		// String/Array/Hash native on the copy fail with a Go interface
+		// conversion, and an R#dup lost its bounds.
+		if !object.IsNil(x.builtin) {
+			dup.builtin = dupValue(x.builtin)
+		}
 		// Preserve instance-variable insertion order so the copy's
 		// #instance_variables (and #inspect) match the original's ordering.
 		if x.ivarOrder != nil {
@@ -11585,6 +11614,13 @@ func (vm *VM) checkHashFrozen(h *object.Hash) {
 // raiseFrozen raises FrozenError for a modification attempt on a frozen object,
 // mirroring MRI's "can't modify frozen <class>: <inspect>" message.
 func (vm *VM) raiseFrozen(self object.Value) {
+	// A native running on a subclass instance's wrapped value refuses the
+	// INSTANCE in MRI (it is one object): the message names the subclass and
+	// FrozenError#receiver is the instance. The identity test makes a stale
+	// nativeWrapper harmless: a wrapped value belongs to one wrapper only.
+	if w := vm.nativeWrapper; w != nil && w.builtin == self {
+		self = w
+	}
 	vm.raiseWithIvars("FrozenError",
 		"can't modify frozen "+vm.classPath(vm.classOf(self))+": "+vm.inspectStr(self),
 		map[string]object.Value{"@receiver": self})

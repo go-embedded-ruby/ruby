@@ -528,6 +528,12 @@ func (vm *VM) uncaughtBacktrace(e RubyError) []object.Value {
 
 // VM holds I/O, the top-level self, the constant table and the base classes.
 type VM struct {
+	// nativeWrapper is the subclass instance whose wrapped value the innermost
+	// callNative is running a value-class native on (nil otherwise), so
+	// raiseFrozen can refuse the instance as MRI does. Saved and restored
+	// around each such call.
+	nativeWrapper *RObject
+
 	// cmpPath holds the array pairs Array#<=> is in the middle of comparing, so
 	// two arrays that descend into each other are called equal instead of
 	// compared for ever. It lives here rather than in an argument because the

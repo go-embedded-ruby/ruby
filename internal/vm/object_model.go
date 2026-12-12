@@ -1582,6 +1582,10 @@ func (vm *VM) callNative(m *Method, self object.Value, args []object.Value, blk 
 	// accessors) keep operating on the wrapper.
 	if o, ok := self.(*RObject); ok && !object.IsNil(o.builtin) && vm.isBuiltinValueMethod(m, o.builtin) {
 		self = o.builtin
+		// raiseFrozen names the wrapper, not the wrapped value; see there.
+		prev := vm.nativeWrapper
+		vm.nativeWrapper = o
+		defer func() { vm.nativeWrapper = prev }()
 	}
 	defer func() {
 		if r := recover(); r != nil {
