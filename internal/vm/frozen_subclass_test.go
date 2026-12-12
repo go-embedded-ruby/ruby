@@ -56,6 +56,13 @@ func TestFrozenSubclassInstances(t *testing.T) {
 		{"r_dup", `t { d = r.dup; [d.frozen?, d.class, d] }`, "[false, R, 1..2]\n"},
 		{"r_dup_init", `t { r.dup.send(:initialize, 3, 4) }`, "[NameError, \"'initialize' called twice\"]\n"},
 		{"r_nonmut", `t { [r.to_a, r.include?(2)] }`, "[[1, 2], true]\n"},
+		{"marshal_freeze_frozen", `t { [S.new("ab"), A.new([1]), H.new, R.new(1, 2), [1], {}].map { Marshal.load(Marshal.dump(_1), freeze: true).frozen? } }`, "[true, true, true, true, true, true]\n"},
+		{"marshal_freeze_s", `t { Marshal.load(Marshal.dump(S.new("ab")), freeze: true) << "c" }`, "[FrozenError, \"can't modify frozen S: \\\"ab\\\"\"]\n"},
+		{"marshal_freeze_a", `t { Marshal.load(Marshal.dump(A.new([1])), freeze: true) << 2 }`, "[FrozenError, \"can't modify frozen A: [1]\"]\n"},
+		{"marshal_freeze_h", `t { Marshal.load(Marshal.dump(H.new), freeze: true)[:k] = 1 }`, "[FrozenError, \"can't modify frozen H: {}\"]\n"},
+		{"marshal_freeze_r", `t { Marshal.load(Marshal.dump(R.new(1, 2)), freeze: true).send(:initialize, 3, 4) }`, "[FrozenError, \"can't modify frozen R: 1..2\"]\n"},
+		{"marshal_freeze_array", `t { Marshal.load(Marshal.dump([1]), freeze: true) << 2 }`, "[FrozenError, \"can't modify frozen Array: [1]\"]\n"},
+		{"marshal_freeze_hash", `t { Marshal.load(Marshal.dump({}), freeze: true)[:k] = 1 }`, "[FrozenError, \"can't modify frozen Hash: {}\"]\n"},
 		{"unfrozen_s", `t { x = S.new("q"); x << "r"; [x.frozen?, x] }`, "[false, \"qr\"]\n"},
 		{"unfrozen_a", `t { x = A.new; x << 1; [x.frozen?, x] }`, "[false, [1]]\n"},
 	}

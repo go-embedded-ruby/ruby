@@ -83,6 +83,7 @@ type RThread struct {
 	savedLastMatch object.Value
 	savedCurExc    object.Value
 	savedReqDirs   []string
+	savedNativeW   *RObject
 
 	// wake is a fresh channel installed under the GVL while this thread is parked
 	// in a sleep (Kernel#sleep with no/positive duration, Thread.stop, Mutex#sleep)
@@ -401,6 +402,7 @@ func (t *RThread) saveCtx(vm *VM) {
 	t.savedLastMatch = vm.lastMatch
 	t.savedCurExc = vm.curExc
 	t.savedReqDirs = vm.requireDirs
+	t.savedNativeW = vm.nativeWrapper
 }
 
 func (t *RThread) restoreCtx(vm *VM) {
@@ -408,6 +410,7 @@ func (t *RThread) restoreCtx(vm *VM) {
 	vm.lastMatch = t.savedLastMatch
 	vm.curExc = t.savedCurExc
 	vm.requireDirs = t.savedReqDirs
+	vm.nativeWrapper = t.savedNativeW
 	vm.currentThread = t
 }
 

@@ -1628,10 +1628,13 @@ func (r *mReader) freezeValue(v object.Value) object.Value {
 		return v
 	}
 	switch x := v.(type) {
-	case *object.String:
-		x.Frozen = true
+	case *object.String, *object.Array, *object.Hash, *object.Range:
+		freezeWrapped(x)
 	case *RObject:
 		x.frozen = true
+		// A String/Array/Hash/Range subclass instance shares one frozen flag
+		// with its wrapped builtin in MRI, as Object#freeze does here.
+		freezeWrapped(x.builtin)
 	case *Regexp:
 		x.frozen = true
 	}
