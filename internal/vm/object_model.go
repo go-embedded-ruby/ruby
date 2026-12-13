@@ -606,6 +606,12 @@ func (vm *VM) ensureSingleton(v object.Value) (*RClass, bool) {
 	if sc := vm.specialSingletonClass(v); sc != nil {
 		return sc, true
 	}
+	// MRI 4.0.5 class.c singleton_class_of: an interned (fstring) String
+	// refuses a singleton class outright, before any frozen check, so
+	// (-"s").singleton_class / define_singleton_method raise TypeError.
+	if s, ok := v.(*object.String); ok && object.IsFString(s) {
+		raise("TypeError", "can't define singleton")
+	}
 	if !hasIdentitySingleton(v) {
 		return nil, false
 	}
@@ -1664,7 +1670,16 @@ func (vm *VM) callNative(m *Method, self object.Value, args []object.Value, blk 
 				// The ORIGINAL name: `alias foo to_s` must still copy.
 				res = subclassSelfResult(methodOriginalName(m), o, builtin)
 			} else if keepsReceiverClass(methodOriginalName(m), builtin, res) {
-				res = &RObject{class: o.class, ivars: map[string]object.Value{}, builtin: res}
+				cp := &RObject{class: o.class, ivars: map[string]object.Value{}, builtin: res}
+				// Hash#merge / #compact start from rb_hash_dup, which copies the
+				// receiver's ivars (rb_copy_generic_ivar) along with its class.
+				if _, isHash := builtin.(*object.Hash); isHash {
+					for k, v := range o.ivars {
+						cp.ivars[k] = v
+					}
+					cp.ivarOrder = append([]string(nil), o.ivarOrder...)
+				}
+				res = cp
 			} else if e, ok := res.(*Enumerator); ok && !e.isArithSeq && isWrappedSelf(e.recv, builtin) {
 				// A blockless a.each built its enumerator on the wrapped value,
 				// so a.each.with_index {} returned the Array where MRI returns

@@ -292,6 +292,19 @@ func InternFString(s *String) *String {
 	return fs
 }
 
+// IsFString reports whether s IS the canonical entry of the frozen-string
+// table — MRI's RSTRING_FSTR flag. Only identity counts: an equal frozen
+// String that lost the race to the table is an ordinary frozen String.
+func IsFString(s *String) bool {
+	if s == nil || !s.Frozen {
+		return false
+	}
+	key := s.EncName() + "\x00" + s.Str()
+	fstringMu.Lock()
+	defer fstringMu.Unlock()
+	return fstringTab[key] == s
+}
+
 // FString is InternFString for a SOURCE LITERAL: the canonical frozen String for
 // content s in encoding enc (enc "" is the UTF-8 default). The candidate is a
 // copy-on-write view over the Go string the compiler already holds, so a literal

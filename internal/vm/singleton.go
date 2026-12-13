@@ -82,6 +82,13 @@ func (vm *VM) registerSingleton() {
 		switch self.(type) {
 		case object.Integer, object.Float, object.Symbol, *object.Bignum:
 			raise("TypeError", "can't define singleton")
+		case *object.String:
+			// singleton_class_of's T_STRING arm: an interned (RSTRING_FSTR)
+			// String is shared process-wide, so it is refused with TypeError
+			// before the frozen check — `(-"zz").extend(M)` on ruby 4.0.5.
+			if object.IsFString(self.(*object.String)) {
+				raise("TypeError", "can't define singleton")
+			}
 		}
 		if vm.specialSingletonClass(self) == nil && isFrozen(self) {
 			vm.raiseFrozen(self)

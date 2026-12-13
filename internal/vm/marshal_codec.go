@@ -1338,7 +1338,7 @@ func (r *mReader) readObj() object.Value {
 	if className == "Range" {
 		return r.readRange()
 	}
-	cls := r.vm.marshalClass(className)
+	cls := r.vm.marshalPathClass(className)
 	if r.vm.isRangeSubclass(cls) {
 		return r.readRangeSubclass(cls)
 	}
@@ -1401,7 +1401,7 @@ func (r *mReader) readExtended() object.Value {
 // is registered before the payload so the link ids match the dump side.
 func (r *mReader) readSubclass() object.Value {
 	className := r.readSymbol()
-	cls := r.vm.marshalClass(className)
+	cls := r.vm.marshalPathClass(className)
 	// 'C:Hash' wrapping a Hash payload is MRI's carrier for a compare_by_identity
 	// Hash of the plain Hash class (not a user subclass): rebuild the Hash itself
 	// and re-apply compare_by_identity, sharing the container's single object id.
@@ -1424,25 +1424,50 @@ func (r *mReader) readSubclass() object.Value {
 }
 
 func (r *mReader) readRange() object.Value {
-	rng := &object.Range{}
+	rng := &object.Range{Lo: object.NilV, Hi: object.NilV}
 	r.register(rng)
+	// range_init freezes a plain Range; readSubclass wraps this in an
+	// unfrozen RObject for a Range subclass.
+	if r.readRangeFields(rng) {
+		rng.Frozen = true
+	}
+	return rng
+}
+
+// readRangeFields reads the variables of a dumped Range body into rng the way
+// MRI 4.0.5 range.c range_loader (range.c:2396-2412) does: the body is a plain
+// Object whose ivars begin/end/excl are read back with rb_ivar_get — so an
+// absent one is nil, never a Go nil that would crash the first method to
+// touch it — and every other variable belongs to that temporary Object and is
+// dropped with it. range_init (range.c:48-65), with its "bad value for range"
+// check, runs only when excl is not nil; it reports whether it ran, since only
+// range_init freezes a plain Range.
+func (r *mReader) readRangeFields(rng *object.Range) bool {
+	excl := object.Value(object.NilV)
 	n := r.long()
 	for i := 0; i < n; i++ {
 		name := r.readSymbol()
 		val := r.readValue()
 		switch name {
 		case "excl":
-			rng.Exclusive = val.Truthy()
+			excl = val
 		case "begin":
 			rng.Lo = val
 		case "end":
 			rng.Hi = val
 		}
 	}
-	// range.c range_loader ends in range_init, which freezes a plain Range;
-	// readSubclass wraps this in an unfrozen RObject for a Range subclass.
-	rng.Frozen = true
-	return rng
+	if object.IsNil(excl) {
+		return false
+	}
+	_, loInt := rng.Lo.(object.Integer)
+	_, hiInt := rng.Hi.(object.Integer)
+	if !(loInt && hiInt) && !object.IsNil(rng.Lo) && !object.IsNil(rng.Hi) &&
+		object.IsNil(r.vm.send(rng.Lo, "<=>", []object.Value{rng.Hi}, nil)) {
+		raise("ArgumentError", "bad value for range")
+	}
+	rng.Exclusive = excl.Truthy()
+	return true
 }
 
 // isRangeSubclass reports whether cls is a strict subclass of Range.
@@ -1457,33 +1482,20 @@ func (vm *VM) isRangeSubclass(cls *RClass) bool {
 
 // readRangeSubclass reads the 'o' body MRI's range_dumper writes for a Range
 // subclass instance (see writeObject): range_loader takes excl/begin/end back
-// out, and any other variable is the instance's own. The result is one Ruby
-// object — an unfrozen RObject wrapping the Range, as readSubclass builds.
+// out (readRangeFields); the instance's own variables travel in the 'I'
+// wrapper, not in this body. The result is one Ruby object — an unfrozen
+// RObject wrapping the Range, as readSubclass builds.
 func (r *mReader) readRangeSubclass(cls *RClass) object.Value {
-	rng := &object.Range{}
+	rng := &object.Range{Lo: object.NilV, Hi: object.NilV}
 	o := &RObject{class: cls, ivars: map[string]object.Value{}, builtin: rng}
 	r.register(o)
-	n := r.long()
-	for i := 0; i < n; i++ {
-		name := r.readSymbol()
-		val := r.readValue()
-		switch name {
-		case "excl":
-			rng.Exclusive = val.Truthy()
-		case "begin":
-			rng.Lo = val
-		case "end":
-			rng.Hi = val
-		default:
-			o.ivars[name] = val
-		}
-	}
+	r.readRangeFields(rng)
 	return o
 }
 
 func (r *mReader) readStruct() object.Value {
 	className := r.readSymbol()
-	cls := r.vm.marshalClass(className)
+	cls := r.vm.marshalPathClass(className)
 	// The 'S' container carries both Struct and Data (Ruby 3.2+ immutable value)
 	// instances, whose members are stored the same way; memberDefNames resolves
 	// either layout. A Data loads as a frozen instance, matching MRI's immutability
@@ -1552,7 +1564,7 @@ func (r *mReader) readUserMarshal() object.Value {
 		rat.R.SetFrac(marshalBigInt(arr.Elems[0]), marshalBigInt(arr.Elems[1]))
 		return rat
 	}
-	cls := r.vm.marshalClass(className)
+	cls := r.vm.marshalPathClass(className)
 	o := &RObject{class: cls, ivars: map[string]object.Value{}}
 	r.register(o)
 	val := r.readValue()
@@ -1594,7 +1606,7 @@ func (r *mReader) readUserDef(hasIvars bool) object.Value {
 	for _, iv := range ivars {
 		r.applyIvar(str, iv.name, iv.val)
 	}
-	cls := r.vm.marshalClass(className)
+	cls := r.vm.marshalPathClass(className)
 	return r.register(r.vm.send(cls, "_load", []object.Value{str}, nil))
 }
 
@@ -1606,7 +1618,7 @@ func (r *mReader) readUserDef(hasIvars bool) object.Value {
 // raises TypeError without consuming it.
 func (r *mReader) readUserData() object.Value {
 	name := r.readSymbol()
-	cls := r.vm.marshalClass(name)
+	cls := r.vm.marshalPathClass(name)
 	o := &RObject{class: cls, ivars: map[string]object.Value{}}
 	// MRI separates the two failures by the ALLOCATED object's type: not a T_DATA
 	// is "dump format error" (ArgumentError), a T_DATA without #_load_data is a
@@ -1736,6 +1748,18 @@ func (vm *VM) marshalClass(name string) *RClass {
 	cls, ok := cur.(*RClass)
 	if !ok {
 		raise("ArgumentError", "undefined class/module %s", name)
+	}
+	return cls
+}
+
+// marshalPathClass is MRI's path2class (marshal.c): the name must resolve to a
+// Class, not a Module. Every container that instantiates its named class ('o',
+// 'S', 'u', 'U', 'C', 'd') goes through it — a module there would yield an
+// instance with no method table to dispatch through.
+func (vm *VM) marshalPathClass(name string) *RClass {
+	cls := vm.marshalClass(name)
+	if cls.isModule {
+		raise("ArgumentError", "%s does not refer to class", name)
 	}
 	return cls
 }

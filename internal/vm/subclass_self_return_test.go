@@ -153,6 +153,32 @@ l = Marshal.load(Marshal.dump(r)); p [l.class, l, l.instance_variable_get(:@tag)
 			"[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\n"},
 		{"regexp_dup_unfrozen", `r = /ab/; d = r.dup; p [r.frozen?, d.frozen?, d.equal?(r), r.clone.frozen?]`, "[true, false, false, true]\n"},
 		{"format_named_basicobject", `o = BasicObject.new; def o.to_hash; {a: 1}; end; p(format("%<a>s", o))`, "\"1\"\n"},
+		// #998 review: Marshal of an EMPTY Range subclass (no fields) used to
+		// panic; MRI leaves nil..nil unfrozen and skips range_init.
+		{"marshal_r_empty", `x = Marshal.load("\x04\bo:\x06R\x00"); p [x.begin, x.end, x.frozen?, x.class]`, "[nil, nil, false, R]\n"},
+		{"marshal_range_empty", `x = Marshal.load("\x04\bo:\nRange\x00"); p [x.begin, x.end, x]`, "[nil, nil, nil..nil]\n"},
+		{"marshal_r_bad_value", `begin; Marshal.load("\x04\bo:\x06R\b:\texclF:\nbegini\x06:\bend:\x06x"); rescue => e; p [e.class, e.message]; end`,
+			"[ArgumentError, \"bad value for range\"]\n"},
+		{"marshal_r_extra_field", `x = Marshal.load("\x04\bo:\x06R\t:\texclF:\nbegini\x06:\bendi\a:\a@zi\x06"); p [x, x.instance_variables]`, "[1..2, []]\n"},
+		// path2class: a Module where a class is required is refused by every
+		// container type ('o', 'S', 'C', 'u', 'U', 'd'), never a panic.
+		{"marshal_module_refused", `module MM; end
+[["o", "\x04\bo:\aMM\x00"], ["C", "\x04\bC:\aMM\"\x00"], ["S", "\x04\bS:\aMM\x00"], ["u", "\x04\bu:\aMM\x00"], ["U", "\x04\bU:\aMM0"], ["d", "\x04\bd:\aMM0"]].each do |k, s|
+  begin; Marshal.load(s); rescue => e; p [k, e.class, e.message]; end
+end`, "[\"o\", ArgumentError, \"MM does not refer to class\"]\n[\"C\", ArgumentError, \"MM does not refer to class\"]\n[\"S\", ArgumentError, \"MM does not refer to class\"]\n[\"u\", ArgumentError, \"MM does not refer to class\"]\n[\"U\", ArgumentError, \"MM does not refer to class\"]\n[\"d\", ArgumentError, \"MM does not refer to class\"]\n"},
+		// An interned String (fstring) has no singleton class at all.
+		{"fstring_singleton_refused", `m = Module.new
+[-> { (-"zz").extend(m) }, -> { (-"zy").singleton_class }, -> { (-"zx").define_singleton_method(:q) { 1 } }].each do |f|
+  begin; f.call; rescue => e; p [e.class, e.message]; end
+end
+begin; "b".dup.freeze.extend(m); rescue => e; p e.class; end`, "[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\nFrozenError\n"},
+		{"h_merge_compact_ivars", `h = H[a: 1]; h.instance_variable_set(:@t, 1); h.instance_variable_set(:@u, 2)
+p [h.merge({}).instance_variables, h.compact.instance_variables]`, "[[:@t, :@u], [:@t, :@u]]\n"},
+		{"format_to_hash_bad", `class TBad; def to_hash = 5; end
+begin; format("%{a}", TBad.new); rescue => e; p [e.class, e.message]; end`, "[TypeError, \"can't convert TBad to Hash (TBad#to_hash gives Integer)\"]\n"},
+		{"range_first_n_beginless", `begin; (..3).first(2); rescue => e; p [e.class, e.message]; end`, "[RangeError, \"cannot get the first element of beginless range\"]\n"},
+		{"range_each_float_endless", `begin; (1.5..).each { break }; rescue => e; p e.message; end
+begin; (1.5..).take(2); rescue => e; p e.message; end`, "\"can't iterate from Float\"\n\"can't iterate from Float\"\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

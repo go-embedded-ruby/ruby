@@ -5652,11 +5652,12 @@ func (vm *VM) bootstrap() {
 	})
 	vm.cRange.defineArgc("first", -1, func(vm *VM, self object.Value, args []object.Value, _ *Proc) object.Value {
 		r := self.(*object.Range)
+		// MRI 4.0.5 range.c:1419 range_first refuses a beginless range before
+		// looking at argc, so first(n) raises the same RangeError as #first.
+		if object.IsNil(r.Lo) {
+			raise("RangeError", "cannot get the first element of beginless range")
+		}
 		if len(args) == 0 {
-			// Bare #first is the begin — but a beginless range has no first element.
-			if object.IsNil(r.Lo) {
-				raise("RangeError", "cannot get the first element of beginless range")
-			}
 			return r.Lo
 		}
 		// The count is coerced with #to_int (so a Float truncates and a mock_int
@@ -5916,7 +5917,7 @@ func (vm *VM) bootstrap() {
 		if _, isNil := r.Hi.(object.Nil); isNil {
 			lo, ok := r.Lo.(object.Integer)
 			if !ok {
-				raise("TypeError", "can't iterate from %s", r.Lo.Inspect())
+				raise("TypeError", "can't iterate from %s", vm.classOf(r.Lo).name)
 			}
 			out := make([]object.Value, n)
 			for i := range out {
@@ -5970,7 +5971,8 @@ func (vm *VM) bootstrap() {
 					vm.callBlock(blk, []object.Value{cur})
 				}
 			}
-			raise("TypeError", "can't iterate from %s", r.Lo.Inspect())
+			// MRI range.c:1186 names the begin's class (rb_obj_classname).
+			raise("TypeError", "can't iterate from %s", vm.classOf(r.Lo).name)
 		}
 		for _, e := range vm.rangeElemsV(r) {
 			vm.callBlock(blk, []object.Value{e})
@@ -12250,7 +12252,7 @@ func (vm *VM) rangeFirstN(r *object.Range, n int) []object.Value {
 			}
 			return out
 		}
-		raise("TypeError", "can't iterate from %s", r.Lo.Inspect())
+		raise("TypeError", "can't iterate from %s", vm.classOf(r.Lo).name)
 	}
 	elems := vm.rangeElemsV(r)
 	m := clampCount(int64(n), len(elems))

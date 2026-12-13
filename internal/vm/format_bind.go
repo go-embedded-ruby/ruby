@@ -325,7 +325,15 @@ func (vm *VM) formatNamedArgs(args []object.Value) *format.NamedArgs {
 	// respondsToConversion, not respondsToDynamic: a BasicObject operand has no
 	// #respond_to?, and rb_check_funcall falls back to the plain lookup then.
 	if !ok && vm.respondsToConversion(args[0], "to_hash") {
-		h, ok = asHash(vm.send(args[0], "to_hash", nil, nil))
+		res := vm.send(args[0], "to_hash", nil, nil)
+		h, ok = asHash(res)
+		// rb_check_convert_type: nil means "not convertible" (→ one hash
+		// required), any other non-Hash result is a broken #to_hash.
+		if !ok && !object.IsNil(res) {
+			name := vm.classOf(args[0]).name
+			raise("TypeError", "can't convert %s to Hash (%s#to_hash gives %s)",
+				name, name, vm.classOf(res).name)
+		}
 	}
 	if !ok {
 		return nil

@@ -508,7 +508,7 @@ func (vm *VM) lazySource(recv object.Value) func() (object.Value, []object.Value
 	case *object.Range:
 		lo, ok := r.Lo.(object.Integer)
 		if !ok {
-			raise("TypeError", "can't iterate from %s", r.Lo.Inspect())
+			raise("TypeError", "can't iterate from %s", vm.classOf(r.Lo).name)
 		}
 		i, hi, unbounded := int64(lo), int64(0), false
 		switch h := r.Hi.(type) {
