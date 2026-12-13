@@ -128,7 +128,7 @@ func (vm *VM) toHash(v object.Value) *object.Hash {
 		return h
 	}
 	if vm.respondsToDynamic(v, "to_hash") {
-		if h, ok := vm.send(v, "to_hash", nil, nil).(*object.Hash); ok {
+		if h, ok := asHash(vm.send(v, "to_hash", nil, nil)); ok {
 			return h
 		}
 	}

@@ -1337,9 +1337,10 @@ func (vm *VM) bootstrap() {
 		return object.NilV
 	})
 	vm.cObject.define("Array", func(vm *VM, _ object.Value, args []object.Value, _ *Proc) object.Value {
-		// A real Array is returned untouched — neither #to_ary nor #to_a is called.
-		if a, ok := args[0].(*object.Array); ok {
-			return a
+		// A real Array — an Array-subclass instance included — is returned
+		// untouched: neither #to_ary nor #to_a is called.
+		if _, ok := asArray(args[0]); ok {
+			return args[0]
 		}
 		v := args[0]
 		// #to_ary first (private included), then #to_a, mirroring MRI's rb_Array:
@@ -1353,8 +1354,8 @@ func (vm *VM) bootstrap() {
 			if object.IsNil(r) {
 				continue
 			}
-			if a, ok := r.(*object.Array); ok {
-				return a
+			if _, ok := asArray(r); ok {
+				return r
 			}
 			raise("TypeError", "can't convert %s to Array (%s#%s gives %s)",
 				vm.convErrName(v), vm.convErrName(v), conv, vm.classOf(r).name)
@@ -1378,8 +1379,9 @@ func (vm *VM) bootstrap() {
 		v := args[0]
 		if vm.respondsToDynamic(v, "to_hash") {
 			r := vm.send(v, "to_hash", nil, nil)
-			if h, ok := r.(*object.Hash); ok {
-				return h
+			// A Hash-subclass result is returned as is, as rb_check_hash_type does.
+			if _, ok := asHash(r); ok {
+				return r
 			}
 			raise("TypeError", "can't convert %s to Hash (%s#to_hash gives %s)",
 				vm.convErrName(v), vm.convErrName(v), vm.classOf(r).name)
@@ -4818,11 +4820,11 @@ func (vm *VM) bootstrap() {
 				if _, isArr := a0.(*object.Array); !isArr {
 					if _, isHash := a0.(*object.Hash); !isHash {
 						if vm.respondsToDynamic(a0, "to_hash") {
-							if conv, ok := vm.send(a0, "to_hash", nil, nil).(*object.Hash); ok {
+							if conv, ok := asHash(vm.send(a0, "to_hash", nil, nil)); ok {
 								a0 = conv
 							}
 						} else if vm.respondsToDynamic(a0, "to_ary") {
-							if conv, ok := vm.send(a0, "to_ary", nil, nil).(*object.Array); ok {
+							if conv, ok := asArray(vm.send(a0, "to_ary", nil, nil)); ok {
 								a0 = conv
 							}
 						}
@@ -5239,7 +5241,7 @@ func (vm *VM) bootstrap() {
 			if !ok && vm.respondsToDynamic(res, "to_ary") {
 				// A non-Array pair is coerced with #to_ary (but not #to_a), matching
 				// MRI.
-				pair, ok = vm.send(res, "to_ary", nil, nil).(*object.Array)
+				pair, ok = asArray(vm.send(res, "to_ary", nil, nil))
 			}
 			if !ok {
 				raise("TypeError", "wrong element type %s (expected array)", vm.classOf(res).name)
@@ -9690,6 +9692,22 @@ func (vm *VM) joinElement(e object.Value, sep *object.String, path map[*object.A
 		return s
 	}
 	return object.NewString(e.ToS())
+}
+
+// asHash unwraps a value to an *object.Hash, accepting both a plain Hash and a
+// Hash-subclass instance (an RObject whose builtin backing is a Hash). A
+// conversion such as #to_hash on a subclass instance returns the receiver
+// itself, as in MRI, so every Go-side consumer of that result goes through here.
+func asHash(v object.Value) (*object.Hash, bool) {
+	if h, ok := v.(*object.Hash); ok {
+		return h, true
+	}
+	if o, ok := v.(*RObject); ok {
+		if h, ok := o.builtin.(*object.Hash); ok {
+			return h, true
+		}
+	}
+	return nil, false
 }
 
 // asArray unwraps a value to an *object.Array, accepting both a plain Array and an

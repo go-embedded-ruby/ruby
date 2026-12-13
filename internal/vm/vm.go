@@ -2440,7 +2440,7 @@ func (vm *VM) exec(iseq *bytecode.ISeq, self object.Value, args []object.Value, 
 						raise("TypeError", "no implicit conversion of %s into Hash", vm.classOf(val).name)
 					}
 					r := vm.send(val, "to_hash", nil, nil)
-					h, hok := r.(*object.Hash)
+					h, hok := asHash(r)
 					if !hok {
 						raise("TypeError", "can't convert %s to Hash (%s#to_hash gives %s)",
 							vm.classOf(val).name, vm.classOf(val).name, vm.classOf(r).name)
@@ -4058,7 +4058,7 @@ func (vm *VM) masgnExpandOperand(v object.Value) []object.Value {
 	}
 	if vm.respondsToConversion(v, "to_ary") {
 		r := vm.send(v, "to_ary", nil, nil)
-		if a, ok := r.(*object.Array); ok {
+		if a, ok := asArray(r); ok {
 			return a.Elems
 		}
 		if !object.IsNil(r) {

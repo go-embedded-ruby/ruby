@@ -187,7 +187,7 @@ func (vm *VM) registerENV() {
 			res := vm.callBlock(blk, []object.Value{k, v})
 			pair, ok := res.(*object.Array)
 			if !ok && vm.respondsToDynamic(res, "to_ary") {
-				pair, ok = vm.send(res, "to_ary", nil, nil).(*object.Array)
+				pair, ok = asArray(vm.send(res, "to_ary", nil, nil))
 			}
 			if !ok {
 				raise("TypeError", "wrong element type %s (expected array)", vm.classOf(res).name)

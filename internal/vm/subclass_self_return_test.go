@@ -19,6 +19,7 @@ const subclassSelfPrelude = `
 class A < Array; end
 class H < Hash; end
 class S < String; end
+class R < Range; end
 def t(recv)
   r = yield recv
   p [r.class, r.equal?(recv)]
@@ -78,6 +79,22 @@ func TestSubclassSelfReturn(t *testing.T) {
 		{"hash_dup_default_proc", `g = Hash.new { 1 }; p [g.dup.default_proc.nil?, g.clone.default_proc.nil?, g.dup[0]]`, "[false, false, 1]\n"},
 		{"hash_dup_default", `d = Hash.new(4); p [d.dup.default, d.clone.default]`, "[4, 4]\n"},
 		{"h_dup_default_proc", `hd = H.new { 2 }; p [hd.dup.class, hd.dup.default_proc.nil?, hd.dup[0]]`, "[H, false, 2]\n"},
+		{"r_each", `t(R.new(1, 3)) { |r| r.each { } }`, same("R")},
+		{"r_reverse_each", `t(R.new(1, 3)) { |r| r.reverse_each { } }`, same("R")},
+		{"r_step", `t(R.new(1, 3)) { |r| r.step(1) { } }`, same("R")},
+		{"r_to_a", `p R.new(1, 3).to_a.class`, "Array\n"},
+		// Go-side consumers of #to_hash/#to_ary must accept the subclass
+		// instance those conversions now return (core/hash/constructor_spec).
+		{"hash_brackets_of_h", `p [Hash[H[1, 2]].class, Hash[H[1, 2]]]`, "[Hash, {1 => 2}]\n"},
+		{"h_brackets_of_hash", `p H[Hash[1, 2]].class`, "H\n"},
+		{"hash_brackets_of_a", `p Hash[A[[1, 2]]]`, "{1 => 2}\n"},
+		{"kernel_array_a", `p Array(A[1, 2]).class`, "A\n"},
+		{"kernel_hash_h", `p Hash(H[a: 1]).class`, "H\n"},
+		{"conv_user", `o = Object.new; def o.to_ary = A[1, 2]; def o.to_hash = H[a: 1]
+p [Array(o).class, Hash(o).class, Hash[o].class]
+x, y = o; p [x, y]
+def kw(**k) = k; p kw(**o)`, "[A, H, Hash]\n[1, 2]\n{a: 1}\n"},
+		{"to_h_block_pair_a", `p({a: 1}.to_h { |k, v| A[k, v] })`, "{a: 1}\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

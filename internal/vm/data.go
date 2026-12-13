@@ -419,7 +419,7 @@ func dataToHPair(vm *VM, res object.Value) (object.Value, object.Value) {
 	arr, ok := res.(*object.Array)
 	if !ok {
 		if vm.respondsTo(res, "to_ary") {
-			if a, isArr := vm.send(res, "to_ary", nil, nil).(*object.Array); isArr {
+			if a, isArr := asArray(vm.send(res, "to_ary", nil, nil)); isArr {
 				arr, ok = a, true
 			}
 		}

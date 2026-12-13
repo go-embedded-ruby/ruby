@@ -725,7 +725,7 @@ func (vm *VM) execHash(v object.Value) (*object.Hash, bool) {
 		return nil, false
 	}
 	if vm.respondsToDynamic(v, "to_hash") {
-		if h, ok := vm.send(v, "to_hash", nil, nil).(*object.Hash); ok {
+		if h, ok := asHash(vm.send(v, "to_hash", nil, nil)); ok {
 			return h, true
 		}
 	}
@@ -739,7 +739,7 @@ func (vm *VM) execAry(v object.Value) (*object.Array, bool) {
 		return a, true
 	}
 	if vm.respondsToDynamic(v, "to_ary") {
-		if a, ok := vm.send(v, "to_ary", nil, nil).(*object.Array); ok {
+		if a, ok := asArray(vm.send(v, "to_ary", nil, nil)); ok {
 			return a, true
 		}
 	}

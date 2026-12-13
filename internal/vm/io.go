@@ -2999,7 +2999,7 @@ func (vm *VM) ioPutsValueRec(write func(...string), v object.Value, seen map[*ob
 	// element on its own line), matching MRI's puts — which tries #to_ary before
 	// falling back to #to_s.
 	if vm.respondsToDynamic(v, "to_ary") {
-		if arr, ok := vm.send(v, "to_ary", nil, nil).(*object.Array); ok {
+		if arr, ok := asArray(vm.send(v, "to_ary", nil, nil)); ok {
 			vm.ioPutsValueRec(write, arr, seen)
 			return
 		}

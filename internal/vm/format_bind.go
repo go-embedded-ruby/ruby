@@ -431,7 +431,7 @@ func (vm *VM) vmFormatArgs(b object.Value) []object.Value {
 	}
 	if vm.formatRespondsTo(b, "to_ary") {
 		if r := vm.send(b, "to_ary", nil, nil); !object.IsNil(r) {
-			if arr, ok := r.(*object.Array); ok {
+			if arr, ok := asArray(r); ok {
 				return arr.Elems
 			}
 			raise("TypeError", "can't convert %s to Array (%s#to_ary gives %s)",
