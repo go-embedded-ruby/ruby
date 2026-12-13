@@ -1635,7 +1635,8 @@ func (vm *VM) callNative(m *Method, self object.Value, args []object.Value, blk 
 			// returns the subclass instance itself, since there the two are one
 			// object. Only identity counts: a fresh value (dup, map, +) stays as is.
 			if isWrappedSelf(res, builtin) {
-				res = subclassSelfResult(m.name, o, builtin)
+				// The ORIGINAL name: `alias foo to_s` must still copy.
+				res = subclassSelfResult(methodOriginalName(m), o, builtin)
 			}
 		}()
 	}
