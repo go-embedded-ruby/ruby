@@ -160,6 +160,10 @@ l = Marshal.load(Marshal.dump(r)); p [l.class, l, l.instance_variable_get(:@tag)
 		{"marshal_r_bad_value", `begin; Marshal.load("\x04\bo:\x06R\b:\texclF:\nbegini\x06:\bend:\x06x"); rescue => e; p [e.class, e.message]; end`,
 			"[ArgumentError, \"bad value for range\"]\n"},
 		{"marshal_r_extra_field", `x = Marshal.load("\x04\bo:\x06R\t:\texclF:\nbegini\x06:\bendi\a:\a@zi\x06"); p [x, x.instance_variables]`, "[1..2, []]\n"},
+		// No excl: range_init never runs, begin/end are dropped, nil..nil stays.
+		{"marshal_r_no_excl", `x = Marshal.load("\x04\bo:\nRange\a:\nbegini\x06:\bendi\a"); p [x, x.frozen?]
+class R2 < Range; end
+y = Marshal.load("\x04\bo:\aR2\a:\nbegini\x06:\bendi\a"); p [y, y.class]`, "[nil..nil, false]\n[nil..nil, R2]\n"},
 		// path2class: a Module where a class is required is refused by every
 		// container type ('o', 'S', 'C', 'u', 'U', 'd'), never a panic.
 		{"marshal_module_refused", `module MM; end

@@ -1443,7 +1443,7 @@ func (r *mReader) readRange() object.Value {
 // check, runs only when excl is not nil; it reports whether it ran, since only
 // range_init freezes a plain Range.
 func (r *mReader) readRangeFields(rng *object.Range) bool {
-	excl := object.Value(object.NilV)
+	excl, lo, hi := object.Value(object.NilV), object.Value(object.NilV), object.Value(object.NilV)
 	n := r.long()
 	for i := 0; i < n; i++ {
 		name := r.readSymbol()
@@ -1452,20 +1452,23 @@ func (r *mReader) readRangeFields(rng *object.Range) bool {
 		case "excl":
 			excl = val
 		case "begin":
-			rng.Lo = val
+			lo = val
 		case "end":
-			rng.Hi = val
+			hi = val
 		}
 	}
+	// Without excl, range_init never runs: the Range keeps the nil..nil
+	// it was allocated with, whatever begin/end the body carried.
 	if object.IsNil(excl) {
 		return false
 	}
-	_, loInt := rng.Lo.(object.Integer)
-	_, hiInt := rng.Hi.(object.Integer)
-	if !(loInt && hiInt) && !object.IsNil(rng.Lo) && !object.IsNil(rng.Hi) &&
-		object.IsNil(r.vm.send(rng.Lo, "<=>", []object.Value{rng.Hi}, nil)) {
+	_, loInt := lo.(object.Integer)
+	_, hiInt := hi.(object.Integer)
+	if !(loInt && hiInt) && !object.IsNil(lo) && !object.IsNil(hi) &&
+		object.IsNil(r.vm.send(lo, "<=>", []object.Value{hi}, nil)) {
 		raise("ArgumentError", "bad value for range")
 	}
+	rng.Lo, rng.Hi = lo, hi
 	rng.Exclusive = excl.Truthy()
 	return true
 }
