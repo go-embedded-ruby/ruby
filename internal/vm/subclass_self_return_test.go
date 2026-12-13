@@ -181,6 +181,26 @@ p [h.merge({}).instance_variables, h.compact.instance_variables]`, "[[:@t, :@u],
 		{"format_to_hash_bad", `class TBad; def to_hash = 5; end
 begin; format("%{a}", TBad.new); rescue => e; p [e.class, e.message]; end`, "[TypeError, \"can't convert TBad to Hash (TBad#to_hash gives Integer)\"]\n"},
 		{"range_first_n_beginless", `begin; (..3).first(2); rescue => e; p [e.class, e.message]; end`, "[RangeError, \"cannot get the first element of beginless range\"]\n"},
+		// TYPE_UCLASS over a Range keeps range_loader's freeze (MRI never dumps
+		// this form itself; a Range subclass dumps as 'o').
+		{"marshal_uclass_range_frozen", `x = Marshal.load("\x04\bC:\x06Ro:\nRange\b:\texclF:\nbegini\x06:\bendi\a"); p [x.class, x, x.frozen?]
+y = Marshal.load("\x04\bC:\x06Ro:\nRange\x07:\nbegini\x06:\bendi\a"); p [y, y.frozen?]`, "[R, 1..2, true]\n[nil..nil, false]\n"},
+		// Marshal's extmod path is rb_extend_object: it runs before freeze: true
+		// freezes the object, and it fires no `extended` hook.
+		{"marshal_extended_freeze", `module EM; def em; :em; end; end
+module EH; def self.extended(o); $hk = true; end; end
+o = Object.new.extend(EM); o.instance_variable_set(:@a, "s")
+l = Marshal.load(Marshal.dump(o), freeze: true)
+p [l.frozen?, l.em, l.instance_variable_get(:@a).frozen?]
+d = Marshal.dump(Object.new.extend(EH)); $hk = false; Marshal.load(d); p $hk`, "[true, :em, true]\nfalse\n"},
+		{"marshal_extended_immediate", `module EI; end
+["\x04\be:\aEIi\x06", "\x04\be:\aEI:\x06s", "\x04\be:\aEI0"].each do |s|
+  begin; v = Marshal.load(s); p [v, v.singleton_class.include?(EI)]; rescue => e; p [e.class, e.message]; end
+end`, "[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\n[nil, true]\n"},
+		{"extend_no_args", `begin; Object.new.extend; rescue => e; p [e.class, e.message]; end`,
+			"[ArgumentError, \"wrong number of arguments (given 0, expected 1+)\"]\n"},
+		{"extend_hook_and_class", `module XH; def self.extended(o); $xo = o; end; def xh; :xh; end; end
+class XC; end; XC.extend(XH); p [$xo, XC.xh, true.extend(XH).xh]`, "[XC, :xh, :xh]\n"},
 		{"range_each_float_endless", `begin; (1.5..).each { break }; rescue => e; p e.message; end
 begin; (1.5..).take(2); rescue => e; p e.message; end`, "\"can't iterate from Float\"\n\"can't iterate from Float\"\n"},
 	}

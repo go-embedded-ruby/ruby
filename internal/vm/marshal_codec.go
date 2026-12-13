@@ -1392,7 +1392,10 @@ func (r *mReader) readExtended() object.Value {
 	modName := r.readSymbol()
 	mod := r.vm.marshalClass(modName)
 	base, _ := r.readObject()
-	r.vm.send(base, "extend", []object.Value{mod}, nil)
+	// rb_extend_object, not Object#extend: no frozen check (under freeze: true
+	// the base is already frozen here, while MRI extends before r_leave
+	// freezes it) and no `extended` hook, as marshal.c's extmod path.
+	r.vm.extendObject(base, mod)
 	return base
 }
 
@@ -1414,11 +1417,13 @@ func (r *mReader) readSubclass() object.Value {
 	}
 	o := &RObject{class: cls, ivars: map[string]object.Value{}}
 	r.register(o)
+	// A Range payload keeps the frozen flag readRange gave it: MRI's
+	// TYPE_UCLASS only swaps the klass of the Range range_loader already froze,
+	// so Marshal.load("\x04\bC:\x06Ro:\nRange…") is a FROZEN R on ruby 4.0.5.
+	// (MRI's own dumper never writes that form — a Range subclass dumps as 'o'.)
 	o.builtin = r.readValue()
-	// range_init freezes only a Range whose class is exactly Range; the Range
-	// a subclass instance wraps was frozen by readRange and must not stay so.
-	if rng, ok := o.builtin.(*object.Range); ok {
-		rng.Frozen = false
+	if rng, ok := o.builtin.(*object.Range); ok && rng.Frozen {
+		o.frozen = true
 	}
 	return o
 }
