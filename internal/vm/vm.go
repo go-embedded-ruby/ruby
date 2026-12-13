@@ -2467,6 +2467,13 @@ func (vm *VM) exec(iseq *bytecode.ISeq, self object.Value, args []object.Value, 
 			case bytecode.OpGetIvar:
 				push(getIvar(self, iseq.Names[in.A]))
 			case bytecode.OpSetIvar:
+				// vm_setivar_slowpath (vm_insnhelper.c) runs rb_check_frozen on
+				// the receiver first, so `@x = 1` on a frozen self — in a method or
+				// an instance_eval block — raises FrozenError on ruby 4.0.5. rbgo
+				// stored the variable; only instance_variable_set refused.
+				if isFrozen(self) {
+					vm.raiseFrozen(self)
+				}
 				setIvar(self, iseq.Names[in.A], stack[len(stack)-1])
 			case bytecode.OpGetConst:
 				name := iseq.Names[in.A]
@@ -2600,11 +2607,15 @@ func (vm *VM) exec(iseq *bytecode.ISeq, self object.Value, args []object.Value, 
 				push(vm.binaryOp(in.Op, a, b))
 			case bytecode.OpNeg:
 				negArg := pop()
-				if s, ok := negArg.(*object.String); ok { // -"str" is String#-@ (a frozen copy)
-					push(vm.send(s, "-@", nil, nil))
-				} else if g, ok := negArg.(*GoObject); ok { // a host-defined -@ (embed.go)
-					push(vm.send(g, "-@", nil, nil))
-				} else {
+				switch negArg.(type) {
+				// -"str" is String#-@ (a frozen copy); a GoObject carries a
+				// host-defined -@ (embed.go); an RObject is a user class or a
+				// String subclass instance (-S.new("a")), whose -@ is a method
+				// like any other — negate knows only the numeric types and
+				// raised NoMethodError for those.
+				case *object.String, *GoObject, *RObject:
+					push(vm.send(negArg, "-@", nil, nil))
+				default:
 					push(negate(negArg))
 				}
 			case bytecode.OpNot:

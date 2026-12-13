@@ -65,11 +65,29 @@ func (vm *VM) registerSingleton() {
 		if len(args) == 0 {
 			raise("ArgumentError", "wrong number of arguments (given 0, expected 1+)")
 		}
+		// rb_obj_extend (eval.c) type-checks EVERY argument before extending,
+		// and extending then modifies the receiver's singleton class, which a
+		// frozen receiver refuses: Object.new.freeze.extend(Comparable) raises
+		// FrozenError on ruby 4.0.5, where rbgo mixed the module in.
 		for _, a := range args {
-			mod, ok := a.(*RClass)
-			if !ok {
+			if _, ok := a.(*RClass); !ok {
 				raise("TypeError", "wrong argument type %s (expected Module)", classNameOf(a))
 			}
+		}
+		// singleton_class_of (class.c) decides in this order: Integer, Float,
+		// Symbol and Bignum have no singleton class at all (TypeError, never
+		// FrozenError, although they are frozen); nil/true/false extend their
+		// special singleton class NilClass/TrueClass/FalseClass, which is not
+		// frozen; every other frozen receiver is refused.
+		switch self.(type) {
+		case object.Integer, object.Float, object.Symbol, *object.Bignum:
+			raise("TypeError", "can't define singleton")
+		}
+		if vm.specialSingletonClass(self) == nil && isFrozen(self) {
+			vm.raiseFrozen(self)
+		}
+		for _, a := range args {
+			mod := a.(*RClass)
 			if t, ok := self.(*RClass); ok {
 				// C.extend(M): M (and every module M itself includes) becomes part of
 				// C's singleton-class ancestry, so M's own instance methods *and* the

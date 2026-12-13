@@ -105,3 +105,61 @@ def kw(**k) = k; p kw(**o)`, "[A, H, Hash]\n[1, 2]\n{a: 1}\n"},
 		})
 	}
 }
+
+// TestSubclassFreshResultClass covers the methods whose FRESH result MRI
+// builds with rb_str_dup / rb_hash_dup (so it keeps the receiver's subclass),
+// enumerators that must hand back the subclass instance, conversions that
+// must accept a subclass, frozen-receiver refusals, and Marshal of a Range
+// subclass. Every expected value was verified byte-for-byte against MRI Ruby
+// 4.0.5 through scripts/conformance/rubyspec/cmd/oracle.
+func TestSubclassFreshResultClass(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"s_uminus", `x = -S.new("a"); p [x.class, x.frozen?, x]`, "[S, true, \"a\"]\n"},
+		{"s_uminus_frozen_same", `s = S.new("a").freeze; p (-s).equal?(s)`, "true\n"},
+		{"s_dedup", `p S.new("a").dedup.class`, "S\n"},
+		{"s_encode", `p S.new("a").encode("UTF-16LE").class`, "S\n"},
+		{"s_b_base", `p S.new("a").b.class`, "String\n"},
+		{"s_plus_base", `p (S.new("a") + "b").class`, "String\n"},
+		{"h_compact", `p H[a: nil, b: 1].compact.then { [_1.class, _1] }`, "[H, {b: 1}]\n"},
+		{"h_merge", `p H[a: 1].merge({b: 2}).class`, "H\n"},
+		{"h_invert_base", `p H[a: 1].invert.class`, "Hash\n"},
+		{"a_each_with_index_enum", `a = A[1, 2]; r = a.each.with_index { }; p [r.class, r.equal?(a)]`, "[A, true]\n"},
+		{"h_each_with_index_enum", `h = H[a: 1]; r = h.each.with_index { }; p [r.class, r.equal?(h)]`, "[H, true]\n"},
+		{"s_each_char_enum", `s = S.new("ab"); r = s.each_char.with_index { }; p [r.class, r.equal?(s)]`, "[S, true]\n"},
+		{"kernel_hash_empty_a", `p [Hash(A[]), Hash([])]`, "[{}, {}]\n"},
+		{"format_named_h", `p format("%{a}", H[a: 1])`, "\"1\"\n"},
+		{"format_named_to_hash", `o = Object.new; def o.to_hash = H[a: 2]; p format("%{a}", o)`, "\"2\"\n"},
+		{"format_named_to_hash_plain", `o = Object.new; def o.to_hash = {a: 3}; p format("%{a}", o)`, "\"3\"\n"},
+		{"format_named_bad", `begin; format("%{a}", Object.new); rescue ArgumentError => e; p e.message; end`, "\"one hash required\"\n"},
+		{"ivar_assign_frozen", `f = Object.new.freeze
+begin; f.instance_eval { @x = 1 }; rescue => e; p e.class; end
+p f.instance_variable_get(:@x)`, "FrozenError\nnil\n"},
+		{"ivar_assign_frozen_method", `class C; def set = @x = 1; end
+c = C.new.freeze; begin; c.set; rescue => e; p e.class; end`, "FrozenError\n"},
+		{"extend_frozen", `f = Object.new.freeze; begin; f.extend(Comparable); rescue => e; p e.class; end; p f.singleton_class.include?(Comparable)`, "FrozenError\nfalse\n"},
+		{"extend_frozen_type_first", `f = Object.new.freeze; begin; f.extend(1); rescue => e; p e.class; end`, "TypeError\n"},
+		{"marshal_r", `p Marshal.dump(R.new(1, 2))`, "\"\\x04\\bo:\\x06R\\b:\\texclF:\\nbegini\\x06:\\bendi\\a\"\n"},
+		{"marshal_r_load", `l = Marshal.load(Marshal.dump(R.new(1, 2))); p [l.class, l, l.frozen?]`, "[R, 1..2, false]\n"},
+		{"marshal_r_ivar", `r = R.new(1, 3, true); r.instance_variable_set(:@tag, :x); p Marshal.dump(r)`,
+			"\"\\x04\\bIo:\\x06R\\b:\\texclT:\\nbegini\\x06:\\bendi\\b\\x06:\\t@tag:\\x06x\"\n"},
+		{"marshal_r_ivar_load", `r = R.new(1, 3, true); r.instance_variable_set(:@tag, :x)
+l = Marshal.load(Marshal.dump(r)); p [l.class, l, l.instance_variable_get(:@tag)]`, "[R, 1...3, :x]\n"},
+		{"marshal_r_shared", `r = R.new(1, 2); a = Marshal.load(Marshal.dump([r, r])); p a[0].equal?(a[1])`, "true\n"},
+		{"marshal_range_plain", `p Marshal.dump(1..2)`, "\"\\x04\\bo:\\nRange\\b:\\texclF:\\nbegini\\x06:\\bendi\\a\"\n"},
+		// singleton_class_of: nil/true extend their special singleton class,
+		// the immediates have none (TypeError before any frozen check).
+		{"extend_nil", `m = Module.new { def em; :em; end }; p nil.extend(m).em`, ":em\n"},
+		{"extend_immediates", `[5, :s, 1.5, 10**40].each { |v| begin; v.extend(Comparable); rescue => e; p [e.class, e.message]; end }`,
+			"[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\n[TypeError, \"can't define singleton\"]\n"},
+		{"regexp_dup_unfrozen", `r = /ab/; d = r.dup; p [r.frozen?, d.frozen?, d.equal?(r), r.clone.frozen?]`, "[true, false, false, true]\n"},
+		{"format_named_basicobject", `o = BasicObject.new; def o.to_hash; {a: 1}; end; p(format("%<a>s", o))`, "\"1\"\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := subclassSelfPrelude + tc.src
+			if got := eval(t, src); got != tc.want {
+				t.Errorf("src=%q\n got=%q\nwant=%q", tc.src, got, tc.want)
+			}
+		})
+	}
+}

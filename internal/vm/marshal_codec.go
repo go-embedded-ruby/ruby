@@ -701,6 +701,35 @@ func (d *mDumper) writeObject(o *RObject) {
 	// String/Range/...) dumps as 'C' — the class name followed by the wrapped
 	// built-in value. Any instance variables are carried by an outer 'I' wrapper,
 	// as MRI does for objects whose payload type has no inline ivar slot.
+	// A Range subclass is the exception: Range dumps through its marshal compat
+	// dumper (range_dumper, range.c), which copies the receiver's generic ivars
+	// onto a fresh object, then sets excl/begin/end — and w_object writes that
+	// object as 'o' under the REAL class name. So `Marshal.dump(R.new(1, 2))` is
+	// "o:\x06R\b:\texclF:\nbegini\x06:\bendi\a", never a 'C' container. The
+	// copied generic ivars are not among the 'o' fields: w_object sees them as
+	// the compat object's generic ivars and writes them in an outer 'I' list
+	// after the body (measured on ruby 4.0.5: "Io:\x06R\b…\x06:\t@tag:\x06x").
+	if rng, ok := o.builtin.(*object.Range); ok {
+		names := o.liveIvarNames()
+		if len(names) > 0 {
+			d.buf = append(d.buf, 'I')
+		}
+		d.writeExtended(o)
+		d.buf = append(d.buf, 'o')
+		d.writeSymbol(o.class.name)
+		d.writeLong(3)
+		d.writeSymbol("excl")
+		d.writeValue(object.Bool(rng.Exclusive))
+		d.writeSymbol("begin")
+		d.writeValue(rng.Lo)
+		d.writeSymbol("end")
+		d.writeValue(rng.Hi)
+		if len(names) > 0 {
+			d.writeLong(len(names))
+			d.writeIvarPairs(names, o.ivars)
+		}
+		return
+	}
 	if o.builtin != nil {
 		// The payload is the same Ruby object as its wrapper, so its encoding ivar
 		// belongs to the container's ONE ivar list — not to a nested 'I' wrapper of
@@ -1310,6 +1339,9 @@ func (r *mReader) readObj() object.Value {
 		return r.readRange()
 	}
 	cls := r.vm.marshalClass(className)
+	if r.vm.isRangeSubclass(cls) {
+		return r.readRangeSubclass(cls)
+	}
 	if !r.vm.marshalPlainObjectClass(cls) {
 		raise("ArgumentError", "dump format error")
 	}
@@ -1411,6 +1443,42 @@ func (r *mReader) readRange() object.Value {
 	// readSubclass wraps this in an unfrozen RObject for a Range subclass.
 	rng.Frozen = true
 	return rng
+}
+
+// isRangeSubclass reports whether cls is a strict subclass of Range.
+func (vm *VM) isRangeSubclass(cls *RClass) bool {
+	for _, a := range vm.ancestors(cls)[1:] {
+		if a.name == "Range" {
+			return true
+		}
+	}
+	return false
+}
+
+// readRangeSubclass reads the 'o' body MRI's range_dumper writes for a Range
+// subclass instance (see writeObject): range_loader takes excl/begin/end back
+// out, and any other variable is the instance's own. The result is one Ruby
+// object — an unfrozen RObject wrapping the Range, as readSubclass builds.
+func (r *mReader) readRangeSubclass(cls *RClass) object.Value {
+	rng := &object.Range{}
+	o := &RObject{class: cls, ivars: map[string]object.Value{}, builtin: rng}
+	r.register(o)
+	n := r.long()
+	for i := 0; i < n; i++ {
+		name := r.readSymbol()
+		val := r.readValue()
+		switch name {
+		case "excl":
+			rng.Exclusive = val.Truthy()
+		case "begin":
+			rng.Lo = val
+		case "end":
+			rng.Hi = val
+		default:
+			o.ivars[name] = val
+		}
+	}
+	return o
 }
 
 func (r *mReader) readStruct() object.Value {

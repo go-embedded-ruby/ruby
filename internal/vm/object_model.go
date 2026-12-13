@@ -1611,6 +1611,32 @@ func subclassSelfResult(name string, o *RObject, builtin object.Value) object.Va
 	return o
 }
 
+// keepsReceiverClass reports whether the native named name, run on a subclass
+// instance wrapping builtin, built res as a copy MRI makes with the RECEIVER's
+// class rather than the base class. Those natives start from rb_str_dup /
+// rb_hash_dup, which keep the class (rb_obj_class(str)), where most others
+// build a fresh base-class value:
+//   - String#encode: str_encode → encoded_dup → rb_str_dup (string.c,
+//     transcode.c ruby_4_0); S.new("é").encode("ISO-8859-1").class is S on
+//     ruby 4.0.5, conversion or not.
+//   - Hash#compact: rb_hash_compact starts from rb_hash_dup (hash.c).
+//   - Hash#merge: rb_hash_merge → copy_compare_by_id(rb_hash_dup(self), self).
+//
+// String#-@ is not listed: it must also return the frozen receiver itself,
+// which only the native can tell (see str_uminus in builtins.go). Hash#select,
+// #reject, #slice, #except, #invert and #to_h stay Hash, as measured on 4.0.5.
+func keepsReceiverClass(name string, builtin, res object.Value) bool {
+	switch builtin.(type) {
+	case *object.String:
+		_, fresh := res.(*object.String)
+		return fresh && name == "encode"
+	case *object.Hash:
+		_, fresh := res.(*object.Hash)
+		return fresh && (name == "compact" || name == "merge")
+	}
+	return false
+}
+
 // callNative runs a Go-implemented method, converting a genuine Go runtime
 // fault (e.g. a binding indexing past a missing argument) into a rescuable Ruby
 // ArgumentError so arbitrary input from an embedding host — the wasm playground
@@ -1637,6 +1663,14 @@ func (vm *VM) callNative(m *Method, self object.Value, args []object.Value, blk 
 			if isWrappedSelf(res, builtin) {
 				// The ORIGINAL name: `alias foo to_s` must still copy.
 				res = subclassSelfResult(methodOriginalName(m), o, builtin)
+			} else if keepsReceiverClass(methodOriginalName(m), builtin, res) {
+				res = &RObject{class: o.class, ivars: map[string]object.Value{}, builtin: res}
+			} else if e, ok := res.(*Enumerator); ok && !e.isArithSeq && isWrappedSelf(e.recv, builtin) {
+				// A blockless a.each built its enumerator on the wrapped value,
+				// so a.each.with_index {} returned the Array where MRI returns
+				// the A (rb_enumeratorize keeps the receiver object). An
+				// ArithmeticSequence keeps its Range: its #inspect reads it.
+				e.recv = o
 			}
 		}()
 	}

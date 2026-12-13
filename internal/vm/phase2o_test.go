@@ -24,8 +24,12 @@ func TestTopLevelIvars(t *testing.T) {
 		// value types still cannot hold ivars (no-op set, nil get)
 		{
 			"value_type_no_ivar",
-			"class Integer\n  def stash\n    @v = 1\n    @v\n  end\nend\np 5.stash",
-			"nil\n",
+			// An Integer is frozen, so vm_setivar_slowpath's rb_check_frozen
+			// refuses `@v = 1` on it: ruby 4.0.5 prints the FrozenError below
+			// (checked with the oracle, 2026-12-13); the old expectation "nil"
+			// recorded rbgo silently dropping the assignment.
+			"class Integer\n  def stash\n    @v = 1\n    @v\n  end\nend\nbegin; p 5.stash; rescue => e; p [e.class, e.message]; end",
+			"[FrozenError, \"can't modify frozen Integer: 5\"]\n",
 		},
 	}
 	for _, tc := range tests {
