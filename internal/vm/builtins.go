@@ -11424,6 +11424,10 @@ func dupValue(v object.Value) object.Value {
 		// (MRI persists the flag), so switch the copy into identity mode before
 		// inserting so keys are stored by object identity like the original.
 		h.Identity = x.Identity
+		// rb_hash_dup (hash.c) carries the default value (ifnone) and the
+		// RHASH_PROC_DEFAULT flag over: Hash.new { 1 }.dup.default_proc is the
+		// same proc and Hash.new(4).dup.default is 4 on MRI 4.0.10.
+		h.Default, h.DefaultProc = x.Default, x.DefaultProc
 		for _, k := range x.Keys {
 			val, _ := x.Get(k)
 			h.Set(k, val)

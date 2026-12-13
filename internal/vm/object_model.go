@@ -1569,6 +1569,48 @@ func (vm *VM) send(recv object.Value, name string, args []object.Value, blk *Pro
 	return vm.invoke(mm, recv, mmArgs, blk)
 }
 
+// isWrappedSelf reports whether res is the very builtin value b that a
+// subclass instance wraps. Compared per pointer type, so an interface holding
+// an uncomparable value can never panic the comparison.
+func isWrappedSelf(res, b object.Value) bool {
+	switch x := res.(type) {
+	case *object.String:
+		y, ok := b.(*object.String)
+		return ok && x == y
+	case *object.Array:
+		y, ok := b.(*object.Array)
+		return ok && x == y
+	case *object.Hash:
+		y, ok := b.(*object.Hash)
+		return ok && x == y
+	case *object.Range:
+		y, ok := b.(*object.Range)
+		return ok && x == y
+	}
+	return false
+}
+
+// subclassSelfResult is what a native that returned its (wrapped) receiver
+// returns on a subclass instance o. Usually o itself. The conversions that
+// MRI answers with a BASE-class copy when the receiver's class is a subclass
+// return that copy: String#to_s/#to_str (rb_str_to_s, string.c:
+// str_duplicate(rb_cString, str)) and Hash#to_h without a block
+// (rb_hash_to_h, hash.c: hash_dup(hash, rb_cHash, flags & RHASH_PROC_DEFAULT),
+// which keeps the default value and proc). Array#to_a builds its copy itself.
+func subclassSelfResult(name string, o *RObject, builtin object.Value) object.Value {
+	switch x := builtin.(type) {
+	case *object.String:
+		if name == "to_s" || name == "to_str" {
+			return x.Dup()
+		}
+	case *object.Hash:
+		if name == "to_h" {
+			return dupValue(x)
+		}
+	}
+	return o
+}
+
 // callNative runs a Go-implemented method, converting a genuine Go runtime
 // fault (e.g. a binding indexing past a missing argument) into a rescuable Ruby
 // ArgumentError so arbitrary input from an embedding host — the wasm playground
@@ -1585,7 +1627,17 @@ func (vm *VM) callNative(m *Method, self object.Value, args []object.Value, blk 
 		// raiseFrozen names the wrapper, not the wrapped value; see there.
 		prev := vm.nativeWrapper
 		vm.nativeWrapper = o
-		defer func() { vm.nativeWrapper = prev }()
+		builtin := o.builtin
+		defer func() {
+			vm.nativeWrapper = prev
+			// A native that returns its receiver (Array#each, Hash#each,
+			// String#each_char, Array#map!, …) returned the WRAPPED value; MRI
+			// returns the subclass instance itself, since there the two are one
+			// object. Only identity counts: a fresh value (dup, map, +) stays as is.
+			if isWrappedSelf(res, builtin) {
+				res = subclassSelfResult(m.name, o, builtin)
+			}
+		}()
 	}
 	defer func() {
 		if r := recover(); r != nil {
