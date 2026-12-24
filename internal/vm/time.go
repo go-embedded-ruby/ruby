@@ -784,14 +784,17 @@ func (vm *VM) timeAtSeconds(v object.Value) (int64, int64) {
 	case *object.Rational:
 		return ratSecNs(n.R)
 	}
-	if vm.respondsToDynamic(v, "to_int") {
-		if i, ok := vm.send(v, "to_int", nil, nil).(object.Integer); ok {
-			return int64(i), 0
-		}
-	}
+	// A Numeric is asked for #to_r first: every Numeric now inherits #to_int,
+	// so a subclass that defines only #to_r must be reached before #to_int
+	// dispatches to a missing #to_i.
 	if vm.isNumeric(v) && vm.respondsToDynamic(v, "to_r") {
 		if r, ok := vm.send(v, "to_r", nil, nil).(*object.Rational); ok {
 			return ratSecNs(r.R)
+		}
+	}
+	if vm.respondsToDynamic(v, "to_int") {
+		if i, ok := vm.send(v, "to_int", nil, nil).(object.Integer); ok {
+			return int64(i), 0
 		}
 	}
 	raise("TypeError", "can't convert %s into an exact number", vm.classOf(v).name)
@@ -985,15 +988,15 @@ func (vm *VM) newTimeOffset(v object.Value) *stdtime.Location {
 			return parseUtcOffset(s.Str())
 		}
 	}
-	if vm.respondsToDynamic(v, "to_int") {
-		if n, ok := vm.send(v, "to_int", nil, nil).(object.Integer); ok {
-			return fixedOffsetLoc(clampInt(n))
-		}
-	}
 	if vm.isNumeric(v) && vm.respondsToDynamic(v, "to_r") {
 		if r, ok := vm.send(v, "to_r", nil, nil).(*object.Rational); ok {
 			f, _ := r.R.Float64()
 			return fixedOffsetLoc(int(f))
+		}
+	}
+	if vm.respondsToDynamic(v, "to_int") {
+		if n, ok := vm.send(v, "to_int", nil, nil).(object.Integer); ok {
+			return fixedOffsetLoc(clampInt(n))
 		}
 	}
 	raise("TypeError", "can't convert %s into an exact number", vm.classOf(v).name)
@@ -1390,15 +1393,15 @@ func (vm *VM) timeSecParts(v object.Value) (int, int64) {
 	case *object.String:
 		return parseRubyInt(n.Str()), 0
 	}
-	if vm.respondsToDynamic(v, "to_int") {
-		if i, ok := vm.send(v, "to_int", nil, nil).(object.Integer); ok {
-			return clampInt(i), 0
-		}
-	}
 	if vm.isNumeric(v) && vm.respondsToDynamic(v, "to_r") {
 		if r, ok := vm.send(v, "to_r", nil, nil).(*object.Rational); ok {
 			s, ns := ratSecNs(r.R)
 			return clampInt(s), ns
+		}
+	}
+	if vm.respondsToDynamic(v, "to_int") {
+		if i, ok := vm.send(v, "to_int", nil, nil).(object.Integer); ok {
+			return clampInt(i), 0
 		}
 	}
 	raise("TypeError", "no implicit conversion of %s into Time", v.Inspect())
@@ -1424,15 +1427,15 @@ func (vm *VM) numExactFloat(v object.Value) float64 {
 		f, _ := n.R.Float64()
 		return f
 	}
-	if vm.respondsToDynamic(v, "to_int") {
-		if i, ok := vm.send(v, "to_int", nil, nil).(object.Integer); ok {
-			return float64(i)
-		}
-	}
 	if vm.isNumeric(v) && vm.respondsToDynamic(v, "to_r") {
 		if r, ok := vm.send(v, "to_r", nil, nil).(*object.Rational); ok {
 			f, _ := r.R.Float64()
 			return f
+		}
+	}
+	if vm.respondsToDynamic(v, "to_int") {
+		if i, ok := vm.send(v, "to_int", nil, nil).(object.Integer); ok {
+			return float64(i)
 		}
 	}
 	raise("TypeError", "no implicit conversion of %s into Time", v.Inspect())
