@@ -1016,7 +1016,28 @@ type mReader struct {
 	// and 'U' readers copy it as their FIRST statement, before any nested
 	// readObject overwrites it.
 	ext *[]*RClass
+	// depth is the number of readObject calls now on the Go stack. It is
+	// bounded by maxMarshalDepth so a hostile stream of nested records raises a
+	// rescuable SystemStackError instead of overflowing the Go stack, which is
+	// a fatal error no rescue can catch.
+	depth int
 }
+
+// maxMarshalDepth is the nesting depth at which Marshal.load refuses to read
+// one more record and raises SystemStackError "stack level too deep".
+//
+// MRI has no explicit limit: r_object0 recurses on the C stack until it runs
+// out. Measured with MRI 4.0.10 on a stream of nested arrays ("\x04\b" +
+// "[\x06"*n + "0"), n = 50000 loads and n = 60000 raises SystemStackError, so
+// this limit sits just above the deepest stream MRI accepts. A legitimate
+// stream deeper than that does not load on MRI either.
+//
+// Without it rbgo accepted any depth until about 3 million nested records,
+// then died with Go's unrecoverable "fatal error: stack overflow". The test
+// TestMarshalLoadDepthIsBounded runs this depth for every nesting record kind
+// under debug.SetMaxStack(64 MiB), a quarter of the 250 MB default limit of a
+// 32-bit target, so each kind still refuses with a margin.
+const maxMarshalDepth = 65536
 
 // marshalLoad decodes a Marshal byte stream into a VM value.
 func (vm *VM) marshalLoad(data []byte, proc *Proc, freeze bool) object.Value {
@@ -1092,16 +1113,38 @@ func (r *mReader) register(v object.Value) object.Value {
 // is the proc's return for the outermost object); freezing, when requested, has
 // already been applied to the object the proc receives.
 func (r *mReader) readValue() object.Value {
-	v, eligible := r.readObject()
+	v, eligible := r.readBounded()
 	if eligible && r.proc != nil {
 		return r.vm.callBlock(r.proc, []object.Value{v})
 	}
 	return v
 }
 
+// readBounded is readObject with the nesting depth counted; every read of a
+// value goes through it, so a hostile stream of nested records raises
+// SystemStackError at maxMarshalDepth instead of exhausting the Go stack.
+//
+// The decrement is not deferred: a raise inside readObject abandons the whole
+// load (this reader is never read from again — nothing in the decoder
+// recovers, and a nested Marshal.load from _load or marshal_load builds a
+// reader of its own), so only a normal return has to undo the increment. A
+// deferred decrement measured 40.3-41.3 ms per BenchmarkMarshalLoad against
+// 34.6-36.5 ms without the bound (about 15%), because the many returns of
+// readObject rule out an open-coded defer; this form measured 35.1-36.5 ms,
+// within that noise.
+func (r *mReader) readBounded() (object.Value, bool) {
+	if r.depth >= maxMarshalDepth {
+		raiseDeep()
+	}
+	r.depth++
+	v, eligible := r.readObject()
+	r.depth--
+	return v, eligible
+}
+
 // readObject reads one value. The second result reports whether the value is
 // eligible to be passed to the load proc (true for everything but symbols and
-// links).
+// links). Callers go through readBounded, which bounds its nesting.
 func (r *mReader) readObject() (object.Value, bool) {
 	r.ext = r.extmod
 	r.extmod = nil
@@ -1245,7 +1288,7 @@ func (r *mReader) readIvarWrapped() object.Value {
 	// TYPE_IVAR hands its extmod to the wrapped object (r_object0's last
 	// argument); 'u' above ignores it, as MRI's TYPE_USERDEF does.
 	r.extmod = ext
-	base, _ := r.readObject()
+	base, _ := r.readBounded()
 	n := r.long()
 	for i := 0; i < n; i++ {
 		name := r.readSymbol()
@@ -1433,7 +1476,7 @@ func (r *mReader) readExtended() object.Value {
 		ext = new([]*RClass)
 	}
 	if !m.isModule {
-		v, _ := r.readObject()
+		v, _ := r.readBounded()
 		if real, differs := r.vm.marshalPrependedClass(v, m); differs {
 			raise("ArgumentError", "prepended class %s differs from class %s", path, real)
 		}
@@ -1457,7 +1500,7 @@ func (r *mReader) readExtended() object.Value {
 	}
 	*ext = append(*ext, m)
 	r.extmod = ext
-	v, _ := r.readObject()
+	v, _ := r.readBounded()
 	// rb_extend_object, not Object#extend: no frozen check (under freeze: true
 	// the base is already frozen here, while MRI extends before r_leave
 	// freezes it) and no `extended` hook, as marshal.c's extmod path.
