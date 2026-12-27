@@ -1942,7 +1942,9 @@ func (r *mReader) readIvarSymbolName() string {
 		default:
 			raise("ArgumentError", "dump format error for symbol(0x%x)", tag)
 		}
-		return "" // unreachable
+		// No return here: every case returns, raises or continues, and a
+		// condition-less for is already a terminating statement. A return
+		// after the switch was a block no input reaches (coverage ratchet).
 	}
 }
 
