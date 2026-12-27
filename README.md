@@ -554,7 +554,12 @@ JRuby**):
   symbol/object-link tables (shared objects and cycles round-trip). Runs on the
   standalone pure-Go
   [go-ruby-marshal](https://github.com/go-ruby-marshal/marshal) engine, so the
-  build stays **CGO=0**.
+  build stays **CGO=0**. `Marshal.load` refuses a stream nested deeper than
+  65536 records (2¹⁸ for `I`-wrapped symbol keys) with a rescuable
+  `SystemStackError` "stack level too deep". The limits sit just above the
+  deepest stream MRI 4.0.10 loads before it overflows its C stack. Without a
+  limit, a hostile stream would kill the host with Go's unrecoverable stack
+  overflow (v0.10.5).
 - **File & Random:** **`File`** — path helpers (`basename`/`dirname`/`extname`/
   `join`/`split`/`expand_path`) and filesystem ops (`read`/`write`/`exist?`/
   `file?`/`directory?`/`size`/`delete`), raising `Errno::ENOENT` for missing
