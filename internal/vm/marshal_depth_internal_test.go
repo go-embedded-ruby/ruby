@@ -186,12 +186,34 @@ rescue SystemStackError
   puts "deep: raised"
 end
 puts "after: #{Marshal.load(Marshal.dump([[[:ok]]])).inspect}"
-`, maxMarshalDepth)
+# One object with n sibling ivars whose names are 'I'-wrapped symbols: each
+# name's list is closed before the next opens, as MRI's r_symreal loops over
+# them (marshal.c:1616-1621), so n past $maxsym still loads. A list counter
+# that a sibling failed to give back would refuse this flat stream.
+def mlong(n)
+  return (n + 5).chr if n < 123
+  b = []
+  while n > 0
+    b << (n & 0xff)
+    n >>= 8
+  end
+  b.size.chr + b.pack("C*")
+end
+class A; end
+n = %d + 8000
+body = +"".b
+n.times do |i|
+  name = "@\u00e9#{i}".b
+  body << "I:".b << mlong(name.bytesize) << name << "\x06:\x06ET".b << "0".b
+end
+puts "siblings: #{Marshal.load(("\x04\bo:\x06A".b + mlong(n) + body).b).instance_variables.size}"
+`, maxMarshalDepth, maxMarshalSymbolDepth)
 	got := runAtDepth(t, defaultMaxCallDepth, src)
 	want := fmt.Sprintf(`wide: %d [[1]]
 hashes: %d
 deep: raised
-after: [[[:ok]]]`, 2*maxMarshalDepth, 2*maxMarshalDepth)
+after: [[[:ok]]]
+siblings: %d`, 2*maxMarshalDepth, 2*maxMarshalDepth, maxMarshalSymbolDepth+8000)
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -293,14 +315,36 @@ begin
 rescue SystemStackError
   puts "lists after rescue, past the budget: raised"
 end
-`, maxMarshalDepth)
+# The same rescue under n nested symbol keys: R is the deepest key's value,
+# then an 'I'-wrapped symbol with m nested keys of its own. n + m keys count
+# against $maxsym together: n = m = $maxsym/2 - 1000 load, $maxsym/2 + 8000
+# are refused. Counting the n keys as 0 after the rescue would load the second.
+$maxsym = %d
+def keysr(n, m)
+  inner = "I:\x06B\x06" + "I:\x06E\x06" * m + ":\x06E" + "T" * (m + 1)
+  ("\x04\bI:\x06A\x06" + "I:\x06E\x06" * n + ":\x06E" +
+   "[\x07u:\x06R\x00" + inner + "T" * n).b
+end
+k = $maxsym / 2 - 1000
+Marshal.load(keysr(k, k))
+puts "keys after rescue: loaded"
+begin
+  k = $maxsym / 2 + 8000
+  Marshal.load(keysr(k, k))
+  puts "keys after rescue, past the limit: loaded"
+rescue SystemStackError
+  puts "keys after rescue, past the limit: raised"
+end
+`, maxMarshalDepth, maxMarshalSymbolDepth)
 	got := runAtDepth(t, defaultMaxCallDepth, src)
 	want := `2 nested loads: true
 3 nested loads: SystemStackError
 after rescue: :rescued
 after rescue, past the limit: raised
 lists after rescue: A
-lists after rescue, past the budget: raised`
+lists after rescue, past the budget: raised
+keys after rescue: loaded
+keys after rescue, past the limit: raised`
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
