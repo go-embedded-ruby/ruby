@@ -195,13 +195,14 @@ func registerNumericGeneric(vm *VM, cNumeric *RClass) {
 	cNumeric.define("real", func(_ *VM, self object.Value, _ []object.Value, _ *Proc) object.Value {
 		return self
 	})
-	// Numeric#to_int (num_to_int: `return num_funcall0(num, id_to_i);`) is NOT
-	// defined here. Adding it makes every Numeric subclass answer #to_int, and
-	// time.go's numeric coercion tries #to_int BEFORE #to_r, so a subclass that
-	// defines only #to_r (which time.c v3_4_0's obj2subsecx reaches first) then
-	// fails with NoMethodError for #to_i. Wiring it needs that order swapped in
-	// time.go, which this wave does not own; core/numeric/to_int_spec.rb is one
-	// example, two Time behaviours are the price.
+	// Numeric#to_int is num_to_int (`return num_funcall0(num, id_to_i);`): it
+	// dispatches to the receiver's own #to_i, so Complex and every Numeric
+	// subclass answer #to_int without defining it. time.go's numeric coercion
+	// tries #to_r before #to_int for a Numeric, because a subclass that defines
+	// only #to_r must keep working now that it inherits #to_int.
+	cNumeric.define("to_int", func(vm *VM, self object.Value, _ []object.Value, _ *Proc) object.Value {
+		return vm.send(self, "to_i", nil, nil)
+	})
 	// Numeric#eql? is num_eql at tag v3_4_0:
 	//     if (TYPE(x) != TYPE(y)) return Qfalse;
 	//     if (RB_BIGNUM_TYPE_P(x)) return rb_big_eql(x, y);

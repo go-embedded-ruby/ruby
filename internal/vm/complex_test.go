@@ -110,6 +110,7 @@ func TestComplexConversions(t *testing.T) {
 	for _, c := range []struct{ src, want string }{
 		{`Complex(3, 4).to_f`, "RangeError"},
 		{`Complex(3, 4).to_i`, "RangeError"},
+		{`Complex(3, 4).to_int`, "RangeError"},
 		{`Complex(3, 4).to_r`, "RangeError"},
 		{`Complex(3, 0.0).to_f`, "RangeError"}, // to_f rejects a Float 0.0 imaginary
 		{`Complex(3, 4).rationalize`, "RangeError"},
@@ -193,6 +194,34 @@ func TestComplexClassAndAliases(t *testing.T) {
 		{`Complex.polar("x")`, "TypeError"},
 		{`Complex.polar(1, "x")`, "TypeError"},
 		{`Complex(1, 2).rectangular(1)`, "ArgumentError"},
+	} {
+		if err := runErr(t, c.src); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("src=%q got=%v want %q", c.src, err, c.want)
+		}
+	}
+}
+
+// TestNumericToInt covers Numeric#to_int, which MRI defines as a dispatch to the
+// receiver's #to_i. Complex inherits it instead of defining its own, and the
+// Time coercion paths keep reaching #to_r for a Numeric subclass that defines
+// only #to_r even though it now inherits #to_int.
+func TestNumericToInt(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{`p Complex(2.9, 0).to_int`, "2\n"},
+		{`p Complex(2.9, 0).respond_to?(:to_int)`, "true\n"},
+		{`p Complex.instance_methods(false).include?(:to_int)`, "false\n"},
+		{`p Numeric.instance_method(:to_int).owner`, "Numeric\n"},
+		{`class N < Numeric; def to_i; 7; end; end; p N.new.to_int`, "7\n"},
+		{`p SystemCallError.new("foo", Complex(2.9, 0)).class`, "Errno::ENOENT\n"},
+	}
+	for _, c := range cases {
+		if got := eval(t, c.src); got != c.want {
+			t.Errorf("src=%q got=%q want=%q", c.src, got, c.want)
+		}
+	}
+	for _, c := range []struct{ src, want string }{
+		{`Complex(2.9, 1).to_int`, "RangeError"},
+		{`SystemCallError.new("foo", Complex(2.9, 1))`, "RangeError"},
 	} {
 		if err := runErr(t, c.src); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("src=%q got=%v want %q", c.src, err, c.want)
