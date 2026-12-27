@@ -68,18 +68,20 @@ end
 puts "array at limit: depth #{d}"
 # Symbol keys nest without a readObject between them: the ivar list of an
 # 'I'-wrapped symbol has a symbol key that may carry its own ivar list. n nested
-# keys put the innermost value read at depth n+1.
+# keys read n nested symbol ivar lists (the outermost list belongs to the 'I'
+# record, a record level), counted against $maxsym, not $max.
+$maxsym = %d
 def symkeys(n)
   ("\x04\bI:\x06A\x06" + "I:\x06E\x06" * n + ":\x06E" + "T" * (n + 1)).b
 end
 begin
-  Marshal.load(symkeys($max - 1))
+  Marshal.load(symkeys($maxsym + 1))
   puts "symkeys: loaded past the limit"
 rescue SystemStackError => e
   puts "symkeys: #{e.class}: #{e.message}"
 end
-puts "symkeys at limit: #{Marshal.load(symkeys($max - 2)).inspect}"
-`, maxMarshalDepth)
+puts "symkeys at limit: #{Marshal.load(symkeys($maxsym)).inspect}"
+`, maxMarshalDepth, maxMarshalSymbolDepth)
 	got := runAtDepth(t, defaultMaxCallDepth, src)
 	want := fmt.Sprintf(`array: SystemStackError: stack level too deep
 hash: SystemStackError: stack level too deep
@@ -223,5 +225,12 @@ func TestMaxMarshalDepthIsAboveMRI(t *testing.T) {
 	const deepestMRILoad = 50000
 	if maxMarshalDepth <= deepestMRILoad {
 		t.Errorf("maxMarshalDepth = %d is not above %d, the depth MRI 4.0.10 loads", maxMarshalDepth, deepestMRILoad)
+	}
+	// MRI 4.0.10 loads 130000 nested 'I'-wrapped symbol keys and refuses
+	// 135000; symkeys(n) reads n nested symbol ivar lists, and loads up to
+	// n = maxMarshalSymbolDepth (TestMarshalLoadDepthIsBounded).
+	const deepestMRISymbolLoad = 130000
+	if maxMarshalSymbolDepth < deepestMRISymbolLoad {
+		t.Errorf("maxMarshalSymbolDepth = %d is not above %d, the symbol-key depth MRI 4.0.10 loads", maxMarshalSymbolDepth, deepestMRISymbolLoad)
 	}
 }

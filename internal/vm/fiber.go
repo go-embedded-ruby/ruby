@@ -58,6 +58,10 @@ type Fiber struct {
 	// lives on the fiber because a fiber is the unit that owns a Go stack: a
 	// load on another fiber or thread runs on another stack and counts apart.
 	marshalDepth int
+	// marshalSymDepth counts, the same way, the ivar lists of 'I'-wrapped
+	// symbols now nested on this fiber (see mReader.symDepth): a symbol key
+	// nests without a record, and MRI accepts it deeper than records.
+	marshalSymDepth int
 
 	// storage backs Fiber#storage / Fiber.[] / Fiber.[]= — MRI's per-execution
 	// context ec->storage (cont.c fiber_storage_get/set). nil means "not allocated

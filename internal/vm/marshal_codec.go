@@ -1024,6 +1024,11 @@ type mReader struct {
 	// A per-reader counter let each nested Marshal.load start again at zero:
 	// 40 nested loads of 65535 levels each (5.3 MB) still overflowed.
 	depth *int
+	// symDepth points at the current fiber's Fiber.marshalSymDepth: the number
+	// of 'I'-wrapped symbol ivar lists now nested (readSymbolIvars), bounded by
+	// maxMarshalSymbolDepth. It is apart from depth because MRI nests symbol
+	// keys deeper than records; one shared budget refused streams MRI loads.
+	symDepth *int
 }
 
 // maxMarshalDepth is the nesting depth at which Marshal.load refuses to read
@@ -1042,14 +1047,25 @@ type mReader struct {
 // 32-bit target, so each kind still refuses with a margin.
 const maxMarshalDepth = 65536
 
+// maxMarshalSymbolDepth bounds the nesting of 'I'-wrapped symbol keys: the
+// ivar list of such a symbol has a symbol key that may carry its own ivar list
+// ("I:\x06A\x06" + "I:\x06E\x06"*n + ":\x06E" + "T"*(n+1)). No record is read
+// between two levels, so maxMarshalDepth does not count them. MRI 4.0.10
+// (r_symreal → r_ivar → r_symbol, on the C stack) measured on that stream:
+// n = 130000 loads, n = 135000 raises SystemStackError, so this limit sits
+// above the deepest stream MRI accepts. TestMarshalLoadDepthIsBounded runs it
+// under the same 64 MiB Go stack as maxMarshalDepth.
+const maxMarshalSymbolDepth = 1 << 18
+
 // marshalLoad decodes a Marshal byte stream into a VM value.
 func (vm *VM) marshalLoad(data []byte, proc *Proc, freeze bool) object.Value {
 	depth := &vm.currentFiber.marshalDepth
 	// A raise unwinds the readers without their decrements, so the count this
 	// load started from is put back however it ends; one defer per load, not
 	// per record (readBounded).
-	defer func(saved int) { *depth = saved }(*depth)
-	r := &mReader{vm: vm, buf: data, proc: proc, freeze: freeze, depth: depth}
+	symDepth := &vm.currentFiber.marshalSymDepth
+	defer func(saved, savedSym int) { *depth, *symDepth = saved, savedSym }(*depth, *symDepth)
+	r := &mReader{vm: vm, buf: data, proc: proc, freeze: freeze, depth: depth, symDepth: symDepth}
 	major := r.byte()
 	minor := r.byte()
 	if int(major) != marshalMajor || int(minor) > marshalMinor {
@@ -1854,6 +1870,14 @@ func (r *mReader) readSymbol() string {
 // for each 'I', read one list per 'I', and overflowed the Go stack on a few
 // megabytes of 'I'. A ';' under 'I' is refused, as MRI does.
 func (r *mReader) readIvarSymbol() string {
+	name := r.readIvarSymbolName()
+	r.readSymbolIvars()
+	return name
+}
+
+// readIvarSymbolName reads the symbol under an 'I' prefix, the first 'I'
+// already consumed, and registers it; the caller reads its ivar list.
+func (r *mReader) readIvarSymbolName() string {
 	for {
 		tag := r.byte()
 		switch tag {
@@ -1862,7 +1886,6 @@ func (r *mReader) readIvarSymbol() string {
 		case ':':
 			name := string(r.bytes(r.long()))
 			r.syms = append(r.syms, name)
-			r.readSymbolIvars()
 			return name
 		case ';':
 			raise("ArgumentError", "dump format error (symlink with encoding)")
@@ -1874,20 +1897,52 @@ func (r *mReader) readIvarSymbol() string {
 }
 
 // readSymbolIvars reads past the encoding ivars of an 'I'-wrapped symbol: one
-// count, then that many (symbol, value) pairs. The key is read by readSymbol,
-// which may come back here, so this is a level of nesting and is bounded.
+// count, then that many (symbol, value) pairs. A key may itself be an
+// 'I'-wrapped symbol with its own list: that is a level of nesting, bounded by
+// maxMarshalSymbolDepth on its own counter.
+//
+// The levels are kept in pending, on the heap, not on the Go stack: recursing
+// through readSymbol cost 528 bytes of Go stack per level (arm64), so the 64
+// MiB the depth tests allow held about 127000 levels, fewer than the 130000
+// MRI loads. pending[i] is the number of pairs level i has still to read;
+// when a nested key's list is done, the value paired with that key is next.
 func (r *mReader) readSymbolIvars() {
-	d := r.depth
-	if *d >= maxMarshalDepth {
+	d := r.symDepth
+	if *d >= maxMarshalSymbolDepth {
 		raiseDeep()
 	}
 	*d++
-	n := r.long()
-	for i := 0; i < n; i++ {
+	pending := []int{r.long()}
+	for len(pending) > 0 {
+		top := len(pending) - 1
+		if pending[top] <= 0 {
+			pending = pending[:top]
+			*d--
+			if len(pending) > 0 {
+				r.readValue()
+			}
+			continue
+		}
+		pending[top]--
+		if r.pos < len(r.buf) && r.buf[r.pos] == 'I' {
+			r.pos++
+			r.readIvarSymbolName()
+			r.enterSymbolIvars()
+			pending = append(pending, r.long())
+			continue
+		}
 		r.readSymbol()
 		r.readValue()
 	}
-	*d--
+}
+
+// enterSymbolIvars counts one more nested symbol ivar list, refusing it past
+// maxMarshalSymbolDepth as MRI refuses one past its C stack.
+func (r *mReader) enterSymbolIvars() {
+	if *r.symDepth >= maxMarshalSymbolDepth {
+		raiseDeep()
+	}
+	*r.symDepth++
 }
 
 func (r *mReader) mustArray(v object.Value, n int) *object.Array {
