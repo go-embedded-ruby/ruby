@@ -45,10 +45,17 @@ kinds = {
   "usermarshal" => ["U:\x06U", "U;\x00", "0"],
   "data"      => ["d:\x06D", "d;\x00", "0"],
   "ivarvalue" => ["I\"\x00\x06:\x07@a", "I\"\x00\x06;\x00", "0"],
+  # A record reaching the next one through an 'I'-wrapped symbol's ivar list:
+  # an object whose class name's ivar value is the next object, and an ivar key
+  # whose own ivar value is the next record. The fourth element closes each
+  # level after the tail.
+  "objsym"    => ["oI:\x06A\x06:\x06E", "oI:\x06A\x06:\x06E", "0", "\x00"],
+  "ivarkey"   => ["I[\x00\x06I:\x06E\x06:\x06E", "I[\x00\x06I:\x06E\x06:\x06E", "0", "T"],
 }
 def stream(kind, n)
-  first, rest, tail = kind
+  first, rest, tail, close = kind
   tail += "\x00" * n if first == "I"
+  tail += close * n if close
   ("\x04\b" + first + rest * (n - 1) + tail).b
 end
 kinds.each do |name, kind|
@@ -81,6 +88,18 @@ rescue SystemStackError => e
   puts "symkeys: #{e.class}: #{e.message}"
 end
 puts "symkeys at limit: #{Marshal.load(symkeys($maxsym)).inspect}"
+# At the deepest key the list's value is an object whose class name is itself
+# an 'I'-wrapped symbol: its list is entered from readSymbol, not as a nested
+# key, and is refused on entry. Unrefused, the load would go on to raise
+# ArgumentError for the undefined class B.
+begin
+  s = symkeys($maxsym)
+  i = s.index("T")
+  Marshal.load((s[0, i] + "oI:\x06B\x06:\x06ET\x00" + s[i + 1..]).b)
+  puts "symentry: loaded past the limit"
+rescue SystemStackError, ArgumentError => e
+  puts "symentry: #{e.class}: #{e.message}"
+end
 `, maxMarshalDepth, maxMarshalSymbolDepth)
 	got := runAtDepth(t, defaultMaxCallDepth, src)
 	want := fmt.Sprintf(`array: SystemStackError: stack level too deep
@@ -93,9 +112,12 @@ userclass: SystemStackError: stack level too deep
 usermarshal: SystemStackError: stack level too deep
 data: SystemStackError: stack level too deep
 ivarvalue: SystemStackError: stack level too deep
+objsym: SystemStackError: stack level too deep
+ivarkey: SystemStackError: stack level too deep
 array at limit: depth %d
 symkeys: SystemStackError: stack level too deep
-symkeys at limit: :A`, maxMarshalDepth-1)
+symkeys at limit: :A
+symentry: SystemStackError: stack level too deep`, maxMarshalDepth-1)
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
