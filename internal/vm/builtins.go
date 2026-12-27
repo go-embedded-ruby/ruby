@@ -567,11 +567,13 @@ func (vm *VM) bootstrap() {
 		if isFrozen(self) {
 			vm.raiseFrozen(self)
 		}
+		// The order list names exactly the ivars in the table, so this is a
+		// no-op for an undefined name, which raises NameError below.
+		dropIvarOrder(self, name)
 		t := ivarTable(self)
 		if t != nil {
 			if v, ok := t[name]; ok {
 				delete(t, name)
-				dropIvarOrder(self, name)
 				return v
 			}
 		}
