@@ -25,14 +25,26 @@ func TestMarshalLoadDepthIsBounded(t *testing.T) {
 	defer debug.SetMaxStack(debug.SetMaxStack(marshalDepthStackLimit))
 	src := fmt.Sprintf(`$max = %d
 module M; end
+class A; end
+S = Struct.new(:a)
+class X < Array; end
+class U; def marshal_load(x); end; end
+class D; def _load_data(x); end; end
 # Each kind is [prefix of the first level, prefix of every later level, tail].
 # A stream of n levels holds n nesting records, then the tail: n+1 records
-# read by nested readObject calls.
+# read by nested readObject calls. Symbols :A / :@a are registered by the first
+# level and referenced (;\x00 / ;\x06) by the later ones.
 kinds = {
-  "array"  => ["[\x06", "[\x06", "0"],
-  "hash"   => ["{\x06i\x00", "{\x06i\x00", "0"],
-  "ivar"   => ["I", "I", "0"],
-  "extend" => ["e:\x06M", "e;\x00", "0"],
+  "array"     => ["[\x06", "[\x06", "0"],
+  "hash"      => ["{\x06i\x00", "{\x06i\x00", "0"],
+  "ivar"      => ["I", "I", "0"],
+  "extend"    => ["e:\x06M", "e;\x00", "0"],
+  "object"    => ["o:\x06A\x06:\x07@a", "o;\x00\x06;\x06", "0"],
+  "struct"    => ["S:\x06S\x06:\x06a", "S;\x00\x06;\x06", "0"],
+  "userclass" => ["C:\x06X[\x06", "C;\x00[\x06", "0"],
+  "usermarshal" => ["U:\x06U", "U;\x00", "0"],
+  "data"      => ["d:\x06D", "d;\x00", "0"],
+  "ivarvalue" => ["I\"\x00\x06:\x07@a", "I\"\x00\x06;\x00", "0"],
 }
 def stream(kind, n)
   first, rest, tail = kind
@@ -54,13 +66,34 @@ while v.is_a?(Array)
   v = v[0]
 end
 puts "array at limit: depth #{d}"
+# Symbol keys nest without a readObject between them: the ivar list of an
+# 'I'-wrapped symbol has a symbol key that may carry its own ivar list. n nested
+# keys put the innermost value read at depth n+1.
+def symkeys(n)
+  ("\x04\bI:\x06A\x06" + "I:\x06E\x06" * n + ":\x06E" + "T" * (n + 1)).b
+end
+begin
+  Marshal.load(symkeys($max - 1))
+  puts "symkeys: loaded past the limit"
+rescue SystemStackError => e
+  puts "symkeys: #{e.class}: #{e.message}"
+end
+puts "symkeys at limit: #{Marshal.load(symkeys($max - 2)).inspect}"
 `, maxMarshalDepth)
 	got := runAtDepth(t, defaultMaxCallDepth, src)
 	want := fmt.Sprintf(`array: SystemStackError: stack level too deep
 hash: SystemStackError: stack level too deep
 ivar: SystemStackError: stack level too deep
 extend: SystemStackError: stack level too deep
-array at limit: depth %d`, maxMarshalDepth-1)
+object: SystemStackError: stack level too deep
+struct: SystemStackError: stack level too deep
+userclass: SystemStackError: stack level too deep
+usermarshal: SystemStackError: stack level too deep
+data: SystemStackError: stack level too deep
+ivarvalue: SystemStackError: stack level too deep
+array at limit: depth %d
+symkeys: SystemStackError: stack level too deep
+symkeys at limit: :A`, maxMarshalDepth-1)
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -89,6 +122,95 @@ puts "after: #{Marshal.load(Marshal.dump([[[:ok]]])).inspect}"
 hashes: %d
 deep: raised
 after: [[[:ok]]]`, 2*maxMarshalDepth, 2*maxMarshalDepth)
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestMarshalLoadSymbolIvarPrefixesLoop asserts that a run of 'I' prefixes
+// before a symbol is consumed by a loop reading ONE ivar list, as MRI's r_symbol
+// does (marshal.c:1634-1654). The recursive reader it replaces read one list
+// per 'I' and died with "fatal error: stack overflow" on about 6 MB of them.
+// Both answers below are MRI 4.0.10's.
+func TestMarshalLoadSymbolIvarPrefixesLoop(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(marshalDepthStackLimit))
+	src := `class O; attr_reader :a; end
+n = 3_000_000
+begin
+  Marshal.load(("\x04\bo" + "I" * n + ":\x06A\x00" + "\x00" * n).b)
+rescue ArgumentError => e
+  puts "many I: #{e.message}"
+end
+puts "one list: #{Marshal.load("\x04\bo:\x06O\x06II:\x07@a\x00i\x06".b).a}"
+`
+	got := runAtDepth(t, defaultMaxCallDepth, src)
+	want := "many I: undefined class/module A\none list: 1"
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestMarshalLoadDepthSpansNestedLoads asserts that a _load which calls
+// Marshal.load again continues the depth count of the load that called it.
+// With a counter per reader, every nested load started again at zero, so 40
+// nested loads of 65535 levels each (5.3 MB) died with "fatal error: stack
+// overflow". It also asserts that a nested load whose SystemStackError is
+// rescued inside _load hands the outer load back the depth it had.
+func TestMarshalLoadDepthSpansNestedLoads(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(marshalDepthStackLimit))
+	src := fmt.Sprintf(`$max = %d
+def mlong(n)
+  return (n + 5).chr if n < 123
+  b = []
+  while n > 0
+    b << (n & 0xff)
+    n >>= 8
+  end
+  b.size.chr + b.pack("C*")
+end
+class N; def self._load(s) = Marshal.load(s); end
+# Each stream is k arrays around a 'u' record of N whose payload is the next
+# stream; the innermost is k arrays around 0. levels(k, loads) nests
+# (loads + 1) streams of k+1 records each.
+def nested(k, loads)
+  s = ("\x04\b" + "[\x06" * k + "0").b
+  loads.times { s = ("\x04\b" + "[\x06" * k + "u:\x06N" + mlong(s.bytesize)).b + s }
+  s
+end
+k = $max / 3 - 1000
+v = Marshal.load(nested(k, 2))
+puts "2 nested loads: #{v.is_a?(Array)}"
+begin
+  Marshal.load(nested(k, 3))
+  puts "3 nested loads: loaded past the limit"
+rescue SystemStackError => e
+  puts "3 nested loads: #{e.class}"
+end
+$deep = ("\x04\b" + "[\x06" * $max + "0").b
+class R
+  def self._load(_)
+    Marshal.load($deep)
+  rescue SystemStackError
+    :rescued
+  end
+end
+# k arrays, then R (its nested load raises and is rescued), then the outer
+# load goes on: it must still refuse at maxMarshalDepth, no sooner, no later.
+s = ("\x04\b" + "[\x07" + "u:\x06R\x00" + "[\x06" * ($max - 2) + "0").b
+v = Marshal.load(s)
+puts "after rescue: #{v[0].inspect}"
+begin
+  Marshal.load(("\x04\b" + "[\x07" + "u:\x06R\x00" + "[\x06" * $max + "0").b)
+  puts "after rescue, past the limit: loaded"
+rescue SystemStackError
+  puts "after rescue, past the limit: raised"
+end
+`, maxMarshalDepth)
+	got := runAtDepth(t, defaultMaxCallDepth, src)
+	want := `2 nested loads: true
+3 nested loads: SystemStackError
+after rescue: :rescued
+after rescue, past the limit: raised`
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}

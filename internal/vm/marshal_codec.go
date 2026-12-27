@@ -1016,11 +1016,14 @@ type mReader struct {
 	// and 'U' readers copy it as their FIRST statement, before any nested
 	// readObject overwrites it.
 	ext *[]*RClass
-	// depth is the number of readObject calls now on the Go stack. It is
-	// bounded by maxMarshalDepth so a hostile stream of nested records raises a
-	// rescuable SystemStackError instead of overflowing the Go stack, which is
-	// a fatal error no rescue can catch.
-	depth int
+	// depth points at the current fiber's Fiber.marshalDepth: the number of
+	// nesting records now on that fiber's Go stack, counted across nested
+	// Marshal.load calls (a _load that loads again). It is bounded by
+	// maxMarshalDepth so a hostile stream raises a rescuable SystemStackError
+	// instead of overflowing the Go stack, a fatal error no rescue can catch.
+	// A per-reader counter let each nested Marshal.load start again at zero:
+	// 40 nested loads of 65535 levels each (5.3 MB) still overflowed.
+	depth *int
 }
 
 // maxMarshalDepth is the nesting depth at which Marshal.load refuses to read
@@ -1041,7 +1044,12 @@ const maxMarshalDepth = 65536
 
 // marshalLoad decodes a Marshal byte stream into a VM value.
 func (vm *VM) marshalLoad(data []byte, proc *Proc, freeze bool) object.Value {
-	r := &mReader{vm: vm, buf: data, proc: proc, freeze: freeze}
+	depth := &vm.currentFiber.marshalDepth
+	// A raise unwinds the readers without their decrements, so the count this
+	// load started from is put back however it ends; one defer per load, not
+	// per record (readBounded).
+	defer func(saved int) { *depth = saved }(*depth)
+	r := &mReader{vm: vm, buf: data, proc: proc, freeze: freeze, depth: depth}
 	major := r.byte()
 	minor := r.byte()
 	if int(major) != marshalMajor || int(minor) > marshalMinor {
@@ -1126,19 +1134,22 @@ func (r *mReader) readValue() object.Value {
 //
 // The decrement is not deferred: a raise inside readObject abandons the whole
 // load (this reader is never read from again — nothing in the decoder
-// recovers, and a nested Marshal.load from _load or marshal_load builds a
-// reader of its own), so only a normal return has to undo the increment. A
-// deferred decrement measured 40.3-41.3 ms per BenchmarkMarshalLoad against
-// 34.6-36.5 ms without the bound (about 15%), because the many returns of
-// readObject rule out an open-coded defer; this form measured 35.1-36.5 ms,
-// within that noise.
+// recovers), and marshalLoad's one defer puts the fiber's counter back to the
+// value that load started from, so only a normal return has to undo the
+// increment here. A nested Marshal.load whose raise is rescued inside a _load
+// therefore hands the outer load back exactly the depth it had. A deferred
+// decrement measured 40.3-41.3 ms per BenchmarkMarshalLoad against 34.6-36.5
+// ms without the bound (about 15%), because the many returns of readObject
+// rule out an open-coded defer; this form measured 35.1-36.5 ms, within that
+// noise.
 func (r *mReader) readBounded() (object.Value, bool) {
-	if r.depth >= maxMarshalDepth {
+	d := r.depth
+	if *d >= maxMarshalDepth {
 		raiseDeep()
 	}
-	r.depth++
+	*d++
 	v, eligible := r.readObject()
-	r.depth--
+	*d--
 	return v, eligible
 }
 
@@ -1829,17 +1840,54 @@ func (r *mReader) readSymbol() string {
 		}
 		return r.syms[idx]
 	case 'I':
-		name := r.readSymbol()
-		n := r.long()
-		for i := 0; i < n; i++ {
-			r.readSymbol()
-			r.readValue()
-		}
-		return name
+		return r.readIvarSymbol()
 	default:
 		raise("ArgumentError", "dump format error(0x%x)", tag)
 		return "" // unreachable
 	}
+}
+
+// readIvarSymbol reads an 'I'-wrapped symbol, the 'I' already consumed. It is
+// a port of MRI's r_symbol / r_symreal (marshal.c:1595-1654): any further run
+// of 'I' prefixes is consumed by the LOOP, not by recursion, and "I"*n + ":"
+// reads ONE ivar list, as MRI does. The earlier form called readSymbol again
+// for each 'I', read one list per 'I', and overflowed the Go stack on a few
+// megabytes of 'I'. A ';' under 'I' is refused, as MRI does.
+func (r *mReader) readIvarSymbol() string {
+	for {
+		tag := r.byte()
+		switch tag {
+		case 'I':
+			continue
+		case ':':
+			name := string(r.bytes(r.long()))
+			r.syms = append(r.syms, name)
+			r.readSymbolIvars()
+			return name
+		case ';':
+			raise("ArgumentError", "dump format error (symlink with encoding)")
+		default:
+			raise("ArgumentError", "dump format error for symbol(0x%x)", tag)
+		}
+		return "" // unreachable
+	}
+}
+
+// readSymbolIvars reads past the encoding ivars of an 'I'-wrapped symbol: one
+// count, then that many (symbol, value) pairs. The key is read by readSymbol,
+// which may come back here, so this is a level of nesting and is bounded.
+func (r *mReader) readSymbolIvars() {
+	d := r.depth
+	if *d >= maxMarshalDepth {
+		raiseDeep()
+	}
+	*d++
+	n := r.long()
+	for i := 0; i < n; i++ {
+		r.readSymbol()
+		r.readValue()
+	}
+	*d--
 }
 
 func (r *mReader) mustArray(v object.Value, n int) *object.Array {

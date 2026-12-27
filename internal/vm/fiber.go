@@ -51,6 +51,14 @@ type Fiber struct {
 	// locals backs Thread#[] / #[]= (fiber-local storage), lazily allocated.
 	locals map[object.Value]object.Value
 
+	// marshalDepth is the number of Marshal.load records now nested on THIS
+	// fiber's Go stack, across every Marshal.load active on it: a _load or
+	// marshal_load that calls Marshal.load again continues the count of the
+	// load that called it instead of starting at zero (see mReader.depth). It
+	// lives on the fiber because a fiber is the unit that owns a Go stack: a
+	// load on another fiber or thread runs on another stack and counts apart.
+	marshalDepth int
+
 	// storage backs Fiber#storage / Fiber.[] / Fiber.[]= — MRI's per-execution
 	// context ec->storage (cont.c fiber_storage_get/set). nil means "not allocated
 	// yet": Fiber[] on it reads nil and Fiber[]= allocates it lazily, exactly as
