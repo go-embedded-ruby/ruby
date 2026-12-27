@@ -571,6 +571,7 @@ func (vm *VM) bootstrap() {
 		if t != nil {
 			if v, ok := t[name]; ok {
 				delete(t, name)
+				dropIvarOrder(self, name)
 				return v
 			}
 		}
