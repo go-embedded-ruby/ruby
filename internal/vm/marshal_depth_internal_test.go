@@ -125,6 +125,21 @@ begin
 rescue SystemStackError => e
   puts "mixed past budget: #{e.class}: #{e.message}"
 end
+# A wrapped class name with an EMPTY ivar list reads no value after it, so no
+# readBounded sees the unit it costs: the list's own entry check is what
+# refuses it. n objsym levels, k arrays, then such an object: its list is
+# refused when 3n + 2k + 2 >= 2*$max, while the record before it is not.
+def listend(n, k)
+  ("\x04\b" + "oI:\x06A\x06:\x06E" * n + "[\x06" * k + "oI:\x06A\x00\x00" + "\x00" * n).b
+end
+k = (2 * $max - 3 * n - 1) / 2
+puts "listend below budget: #{Marshal.load(listend(n, k - 1)).class}"
+begin
+  Marshal.load(listend(n, k))
+  puts "listend at budget: loaded"
+rescue SystemStackError => e
+  puts "listend at budget: #{e.class}: #{e.message}"
+end
 `, maxMarshalDepth, maxMarshalSymbolDepth, marshalDepthBudget/3)
 	got := runAtDepth(t, defaultMaxCallDepth, src)
 	want := fmt.Sprintf(`array: SystemStackError: stack level too deep
@@ -146,7 +161,9 @@ symentry: SystemStackError: stack level too deep
 objsym past budget: SystemStackError: stack level too deep
 objsym at budget: A
 mixed at budget: A
-mixed past budget: SystemStackError: stack level too deep`, maxMarshalDepth-1)
+mixed past budget: SystemStackError: stack level too deep
+listend below budget: A
+listend at budget: SystemStackError: stack level too deep`, maxMarshalDepth-1)
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
