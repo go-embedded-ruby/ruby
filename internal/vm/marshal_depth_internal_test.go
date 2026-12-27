@@ -100,7 +100,32 @@ begin
 rescue SystemStackError, ArgumentError => e
   puts "symentry: #{e.class}: #{e.message}"
 end
-`, maxMarshalDepth, maxMarshalSymbolDepth)
+# A record reached through a wrapped symbol's ivar list costs 3 units a level
+# of a budget of 2*$max (a record 2, the list 1): objsym loads $objsym levels
+# and refuses one more.
+$objsym = %d
+begin
+  Marshal.load(stream(kinds["objsym"], $objsym + 1))
+  puts "objsym past budget: loaded"
+rescue SystemStackError => e
+  puts "objsym past budget: #{e.class}: #{e.message}"
+end
+puts "objsym at budget: #{Marshal.load(stream(kinds["objsym"], $objsym)).class}"
+# Plain records read under open lists count those lists too: n objsym levels
+# then k nested arrays load while 3n + 2(k+1) <= 2*$max, far below $max records.
+def mixed(n, k)
+  ("\x04\b" + "oI:\x06A\x06:\x06E" * n + "[\x06" * k + "0" + "\x00" * n).b
+end
+n = $objsym - 1000
+k = (2 * $max - 1 - 3 * n) / 2
+puts "mixed at budget: #{Marshal.load(mixed(n, k)).class}"
+begin
+  Marshal.load(mixed(n, k + 1))
+  puts "mixed past budget: loaded"
+rescue SystemStackError => e
+  puts "mixed past budget: #{e.class}: #{e.message}"
+end
+`, maxMarshalDepth, maxMarshalSymbolDepth, marshalDepthBudget/3)
 	got := runAtDepth(t, defaultMaxCallDepth, src)
 	want := fmt.Sprintf(`array: SystemStackError: stack level too deep
 hash: SystemStackError: stack level too deep
@@ -117,7 +142,11 @@ ivarkey: SystemStackError: stack level too deep
 array at limit: depth %d
 symkeys: SystemStackError: stack level too deep
 symkeys at limit: :A
-symentry: SystemStackError: stack level too deep`, maxMarshalDepth-1)
+symentry: SystemStackError: stack level too deep
+objsym past budget: SystemStackError: stack level too deep
+objsym at budget: A
+mixed at budget: A
+mixed past budget: SystemStackError: stack level too deep`, maxMarshalDepth-1)
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -254,5 +283,13 @@ func TestMaxMarshalDepthIsAboveMRI(t *testing.T) {
 	const deepestMRISymbolLoad = 130000
 	if maxMarshalSymbolDepth < deepestMRISymbolLoad {
 		t.Errorf("maxMarshalSymbolDepth = %d is not above %d, the symbol-key depth MRI 4.0.10 loads", maxMarshalSymbolDepth, deepestMRISymbolLoad)
+	}
+	// MRI 4.0.10 loads 37000 levels of objects whose 'I'-wrapped class name's
+	// ivar is the next object ("oI:\x06A\x06:\x06E"*n) and refuses 38000; at 3
+	// budget units a level, rbgo loads marshalDepthBudget/3 of them
+	// (TestMarshalLoadDepthIsBounded).
+	const deepestMRIObjSymLoad = 37000
+	if marshalDepthBudget/3 <= deepestMRIObjSymLoad {
+		t.Errorf("marshalDepthBudget/3 = %d is not above %d, the objsym depth MRI 4.0.10 loads", marshalDepthBudget/3, deepestMRIObjSymLoad)
 	}
 }

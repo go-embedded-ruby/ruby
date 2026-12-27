@@ -62,6 +62,9 @@ type Fiber struct {
 	// symbols now nested on this fiber (see mReader.symDepth): a symbol key
 	// nests without a record, and MRI accepts it deeper than records.
 	marshalSymDepth int
+	// marshalSymRecDepth counts the 'I'-wrapped symbol ivar lists entered from
+	// a record (see mReader.symRec), the ones that sit between two records.
+	marshalSymRecDepth int
 
 	// storage backs Fiber#storage / Fiber.[] / Fiber.[]= — MRI's per-execution
 	// context ec->storage (cont.c fiber_storage_get/set). nil means "not allocated
