@@ -176,8 +176,10 @@ func TestMarshal(t *testing.T) {
 		{`Marshal.load`, "wrong number of arguments"},
 		{`Marshal.dump(Class.new)`, "anonymous class"},
 		{"Marshal.load(\"\\x04\\b@\\x06\")", "dump format error"},                // object link out of range
-		{"Marshal.load(\"\\x04\\bo0\")", "dump format error"},                    // symbol expected, got tag '0'
-		{"Marshal.load(\"\\x04\\bo;\\x06\")", "dump format error"},               // symbol back-ref out of range
+		{"Marshal.load(\"\\x04\\bo0\")", "dump format error(0x30)"},              // symbol expected, got tag '0' (MRI: "... for symbol(0x30)")
+		{"Marshal.load(\"\\x04\\bo;\\x06\")", "dump format error (bad symbol)"},  // symbol back-ref out of range (MRI: "bad symbol")
+		{"Marshal.load(\"\\x04\\boI;\\x00\")", "symlink with encoding"},          // MRI r_symbol refuses an 'I' symlink
+		{"Marshal.load(\"\\x04\\boI0\")", "dump format error for symbol(0x30)"},  // MRI r_symbol, after an 'I'
 		{"Marshal.load(\"\\x04\\b\\\"\\xfa\")", "marshal data too short"},        // negative byte length
 		{"Marshal.load(\"\\x04\\bU:\\x06Zi\\x06\")", "undefined class/module Z"}, // unknown UserMarshal class
 		{"Marshal.load(\"\\x04\\bU:\\fComplexi\\n\")", "marshal data too short"}, // Complex payload not a 2-array

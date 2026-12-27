@@ -2175,18 +2175,28 @@ func setIvar(self object.Value, name string, v object.Value) {
 		return
 	}
 	if _, exists := st.tbl[name]; !exists && st.order != nil {
-		// A remove_instance_variable took the name out of the map and left it in the
-		// order list. MRI takes it out of the SHAPE (rb_shape_transition_shape_remove_ivar,
-		// variable.c rb_ivar_delete), so a re-assignment appends at the END — and
-		// appears once. Without the drop, `set @a; set @b; remove @a; set @a` reported
-		// [:@a, :@b, :@a] where MRI reports [:@b, :@a].
-		*st.order = append(dropName(*st.order, name), name)
+		// A name absent from the map is absent from the order list too:
+		// remove_instance_variable takes it out of both (dropIvarOrder), as MRI takes
+		// it out of the SHAPE (rb_shape_transition_shape_remove_ivar, variable.c
+		// rb_ivar_delete). So a re-assignment appends at the END and appears once:
+		// `set @a; set @b; remove @a; set @a` reports [:@b, :@a], as MRI does.
+		// Scanning the list here for a removed name made n first assignments cost
+		// O(n²): Marshal.load of one object with 270000 ivars took 30 s.
+		*st.order = append(*st.order, name)
 	}
 	st.tbl[name] = v
 }
 
+// dropIvarOrder takes a removed ivar's name out of self's order list, so that
+// the map and the list name the same ivars and setIvar need not search the list.
+func dropIvarOrder(self object.Value, name string) {
+	if st := ivarStoreOf(self, false); st.order != nil {
+		*st.order = dropName(*st.order, name)
+	}
+}
+
 // dropName removes the first occurrence of name from names, in place, and is a
-// no-op when it is absent (the common case: a name assigned for the first time).
+// no-op when it is absent.
 func dropName(names []string, name string) []string {
 	for i, n := range names {
 		if n == name {

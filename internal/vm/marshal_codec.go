@@ -1016,11 +1016,75 @@ type mReader struct {
 	// and 'U' readers copy it as their FIRST statement, before any nested
 	// readObject overwrites it.
 	ext *[]*RClass
+	// depth points at the current fiber's Fiber.marshalDepth: the number of
+	// nesting records now on that fiber's Go stack, counted across nested
+	// Marshal.load calls (a _load that loads again). It is bounded by
+	// maxMarshalDepth so a hostile stream raises a rescuable SystemStackError
+	// instead of overflowing the Go stack, a fatal error no rescue can catch.
+	// A per-reader counter let each nested Marshal.load start again at zero:
+	// 40 nested loads of 65535 levels each (5.3 MB) still overflowed.
+	depth *int
+	// symDepth points at the current fiber's Fiber.marshalSymDepth: the number
+	// of 'I'-wrapped symbol ivar lists now nested (readSymbolIvars), bounded by
+	// maxMarshalSymbolDepth. It is apart from depth because MRI nests symbol
+	// keys deeper than records; one shared budget refused streams MRI loads.
+	symDepth *int
+	// symRec points at the current fiber's Fiber.marshalSymRecDepth: the number
+	// of 'I'-wrapped symbol ivar lists now open that were entered from a record
+	// (readIvarSymbol), each of which can lead to the next record. Records and
+	// those lists share one stack budget, marshalDepthBudget, at a weight of 2
+	// and 1 (see enterSymbolList).
+	symRec *int
 }
+
+// maxMarshalDepth is the nesting depth at which Marshal.load refuses to read
+// one more record and raises SystemStackError "stack level too deep".
+//
+// MRI has no explicit limit: r_object0 recurses on the C stack until it runs
+// out. Measured with MRI 4.0.10 on a stream of nested arrays ("\x04\b" +
+// "[\x06"*n + "0"), n = 50000 loads and n = 60000 raises SystemStackError, so
+// this limit sits just above the deepest stream MRI accepts. A legitimate
+// stream deeper than that does not load on MRI either.
+//
+// Without it rbgo accepted any depth until about 3 million nested records,
+// then died with Go's unrecoverable "fatal error: stack overflow". The test
+// TestMarshalLoadDepthIsBounded runs this depth for every nesting record kind
+// under debug.SetMaxStack(64 MiB), a quarter of the 250 MB default limit of a
+// 32-bit target, so each kind still refuses with a margin.
+const maxMarshalDepth = 65536
+
+// maxMarshalSymbolDepth bounds the nesting of 'I'-wrapped symbol keys: the
+// ivar list of such a symbol has a symbol key that may carry its own ivar list
+// ("I:\x06A\x06" + "I:\x06E\x06"*n + ":\x06E" + "T"*(n+1)). No record is read
+// between two levels, so maxMarshalDepth does not count them. MRI 4.0.10
+// (r_symreal → r_ivar → r_symbol, on the C stack) measured on that stream:
+// n = 130000 loads, n = 135000 raises SystemStackError, so this limit sits
+// above the deepest stream MRI accepts. TestMarshalLoadDepthIsBounded runs it
+// under the same 64 MiB Go stack as maxMarshalDepth.
+const maxMarshalSymbolDepth = 1 << 18
+
+// marshalDepthBudget is the stack budget that records and record-entered
+// 'I'-wrapped symbol ivar lists share: a record costs 2, such a list 1. A
+// stream of records alone still stops at maxMarshalDepth; a record that
+// reaches the next one through a wrapped symbol's list (an object whose class
+// name carries an ivar, "oI:\x06A\x06:\x06E"*n) costs 3 a level and stops at
+// marshalDepthBudget/3 = 43690 levels. MRI 4.0.10 loads 37000 levels of that
+// stream and raises SystemStackError at 38000; at one unit a list, as a
+// record, rbgo refused it from 32768 levels.
+const marshalDepthBudget = 2 * maxMarshalDepth
 
 // marshalLoad decodes a Marshal byte stream into a VM value.
 func (vm *VM) marshalLoad(data []byte, proc *Proc, freeze bool) object.Value {
-	r := &mReader{vm: vm, buf: data, proc: proc, freeze: freeze}
+	depth := &vm.currentFiber.marshalDepth
+	// A raise unwinds the readers without their decrements, so the count this
+	// load started from is put back however it ends; one defer per load, not
+	// per record (readBounded).
+	symDepth := &vm.currentFiber.marshalSymDepth
+	symRec := &vm.currentFiber.marshalSymRecDepth
+	defer func(saved, savedSym, savedRec int) {
+		*depth, *symDepth, *symRec = saved, savedSym, savedRec
+	}(*depth, *symDepth, *symRec)
+	r := &mReader{vm: vm, buf: data, proc: proc, freeze: freeze, depth: depth, symDepth: symDepth, symRec: symRec}
 	major := r.byte()
 	minor := r.byte()
 	if int(major) != marshalMajor || int(minor) > marshalMinor {
@@ -1092,16 +1156,47 @@ func (r *mReader) register(v object.Value) object.Value {
 // is the proc's return for the outermost object); freezing, when requested, has
 // already been applied to the object the proc receives.
 func (r *mReader) readValue() object.Value {
-	v, eligible := r.readObject()
+	v, eligible := r.readBounded()
 	if eligible && r.proc != nil {
 		return r.vm.callBlock(r.proc, []object.Value{v})
 	}
 	return v
 }
 
+// readBounded is readObject with the nesting depth counted; every read of a
+// value goes through it, so a hostile stream of nested records raises
+// SystemStackError at maxMarshalDepth instead of exhausting the Go stack.
+//
+// The decrement is not deferred: a raise inside readObject abandons the whole
+// load (this reader is never read from again — nothing in the decoder
+// recovers), and marshalLoad's one defer puts the fiber's counter back to the
+// value that load started from, so only a normal return has to undo the
+// increment here. A nested Marshal.load whose raise is rescued inside a _load
+// therefore hands the outer load back exactly the depth it had. A deferred
+// decrement measured 40.3-41.3 ms per BenchmarkMarshalLoad against 34.6-36.5
+// ms without the bound (about 15%), because the many returns of readObject
+// rule out an open-coded defer; this form measured 35.1-36.5 ms, within that
+// noise.
+func (r *mReader) readBounded() (object.Value, bool) {
+	d := r.depth
+	if *d >= maxMarshalDepth {
+		raiseDeep()
+	}
+	// Records read under open wrapped-symbol lists also count those lists
+	// (marshalDepthBudget): a chain of such lists followed by plain records
+	// would otherwise stack maxMarshalDepth records on top of them.
+	if s := *r.symRec; s != 0 && 2**d+s >= marshalDepthBudget {
+		raiseDeep()
+	}
+	*d++
+	v, eligible := r.readObject()
+	*d--
+	return v, eligible
+}
+
 // readObject reads one value. The second result reports whether the value is
 // eligible to be passed to the load proc (true for everything but symbols and
-// links).
+// links). Callers go through readBounded, which bounds its nesting.
 func (r *mReader) readObject() (object.Value, bool) {
 	r.ext = r.extmod
 	r.extmod = nil
@@ -1245,7 +1340,7 @@ func (r *mReader) readIvarWrapped() object.Value {
 	// TYPE_IVAR hands its extmod to the wrapped object (r_object0's last
 	// argument); 'u' above ignores it, as MRI's TYPE_USERDEF does.
 	r.extmod = ext
-	base, _ := r.readObject()
+	base, _ := r.readBounded()
 	n := r.long()
 	for i := 0; i < n; i++ {
 		name := r.readSymbol()
@@ -1433,7 +1528,7 @@ func (r *mReader) readExtended() object.Value {
 		ext = new([]*RClass)
 	}
 	if !m.isModule {
-		v, _ := r.readObject()
+		v, _ := r.readBounded()
 		if real, differs := r.vm.marshalPrependedClass(v, m); differs {
 			raise("ArgumentError", "prepended class %s differs from class %s", path, real)
 		}
@@ -1457,7 +1552,7 @@ func (r *mReader) readExtended() object.Value {
 	}
 	*ext = append(*ext, m)
 	r.extmod = ext
-	v, _ := r.readObject()
+	v, _ := r.readBounded()
 	// rb_extend_object, not Object#extend: no frozen check (under freeze: true
 	// the base is already frozen here, while MRI extends before r_leave
 	// freezes it) and no `extended` hook, as marshal.c's extmod path.
@@ -1786,17 +1881,120 @@ func (r *mReader) readSymbol() string {
 		}
 		return r.syms[idx]
 	case 'I':
-		name := r.readSymbol()
-		n := r.long()
-		for i := 0; i < n; i++ {
-			r.readSymbol()
-			r.readValue()
-		}
-		return name
+		return r.readIvarSymbol()
 	default:
 		raise("ArgumentError", "dump format error(0x%x)", tag)
 		return "" // unreachable
 	}
+}
+
+// readIvarSymbol reads an 'I'-wrapped symbol, the 'I' already consumed. It is
+// a port of MRI's r_symbol / r_symreal (marshal.c:1595-1654): any further run
+// of 'I' prefixes is consumed by the LOOP, not by recursion, and "I"*n + ":"
+// reads ONE ivar list, as MRI does. The earlier form called readSymbol again
+// for each 'I', read one list per 'I', and overflowed the Go stack on a few
+// megabytes of 'I'. A ';' under 'I' is refused, as MRI does.
+//
+// The ivar list is charged to marshalDepthBudget (enterSymbolList): a record
+// can reach the next record through it (an object's 'I'-wrapped class name
+// whose ivar value is the next object, or an ivar key whose own ivar value
+// is), and each such level stacks the symbol readers' frames on top of the
+// record's. Counted only on symDepth, those chains cost about 1200 bytes of Go
+// stack per record level and overflowed the 64 MiB of the depth tests near
+// 55900 levels. Nested keys inside the list are counted on symDepth only, so a
+// stream of nested keys still reaches maxMarshalSymbolDepth.
+func (r *mReader) readIvarSymbol() string {
+	name := r.readIvarSymbolName()
+	r.enterSymbolList()
+	r.readSymbolIvars()
+	*r.symRec--
+	return name
+}
+
+// enterSymbolList charges a record-entered 'I'-wrapped symbol's ivar list one
+// unit of marshalDepthBudget, where a record costs two, and refuses it once
+// the budget is spent. The list's frames cost about as much Go stack as a
+// record's; at half a record's weight a chain of records and lists stops at
+// 43690 levels (about 52 MB of Go stack), above the 37000 MRI loads. Like
+// readBounded, only a normal return undoes the increment: a raise abandons
+// the load, and marshalLoad's defer restores the counter.
+func (r *mReader) enterSymbolList() {
+	if 2**r.depth+*r.symRec >= marshalDepthBudget {
+		raiseDeep()
+	}
+	*r.symRec++
+}
+
+// readIvarSymbolName reads the symbol under an 'I' prefix, the first 'I'
+// already consumed, and registers it; the caller reads its ivar list.
+func (r *mReader) readIvarSymbolName() string {
+	for {
+		tag := r.byte()
+		switch tag {
+		case 'I':
+			continue
+		case ':':
+			name := string(r.bytes(r.long()))
+			r.syms = append(r.syms, name)
+			return name
+		case ';':
+			raise("ArgumentError", "dump format error (symlink with encoding)")
+		default:
+			raise("ArgumentError", "dump format error for symbol(0x%x)", tag)
+		}
+		// No return here: every case returns, raises or continues, and a
+		// condition-less for is already a terminating statement. A return
+		// after the switch was a block no input reaches (coverage ratchet).
+	}
+}
+
+// readSymbolIvars reads past the encoding ivars of an 'I'-wrapped symbol: one
+// count, then that many (symbol, value) pairs. A key may itself be an
+// 'I'-wrapped symbol with its own list: that is a level of nesting, bounded by
+// maxMarshalSymbolDepth on its own counter.
+//
+// The levels are kept in pending, on the heap, not on the Go stack: recursing
+// through readSymbol cost 528 bytes of Go stack per level (arm64), so the 64
+// MiB the depth tests allow held about 127000 levels, fewer than the 130000
+// MRI loads. pending[i] is the number of pairs level i has still to read;
+// when a nested key's list is done, the value paired with that key is next.
+func (r *mReader) readSymbolIvars() {
+	d := r.symDepth
+	if *d >= maxMarshalSymbolDepth {
+		raiseDeep()
+	}
+	*d++
+	pending := []int{r.long()}
+	for len(pending) > 0 {
+		top := len(pending) - 1
+		if pending[top] <= 0 {
+			pending = pending[:top]
+			*d--
+			if len(pending) > 0 {
+				r.readValue()
+			}
+			continue
+		}
+		pending[top]--
+		if r.pos < len(r.buf) && r.buf[r.pos] == 'I' {
+			r.pos++
+			r.readIvarSymbolName()
+			r.enterSymbolIvars()
+			pending = append(pending, r.long())
+			continue
+		}
+		r.readSymbol()
+		r.readValue()
+	}
+}
+
+// enterSymbolIvars counts one more nested symbol ivar list, refusing it past
+// maxMarshalSymbolDepth as MRI refuses one past its C stack.
+func (r *mReader) enterSymbolIvars() {
+	if *r.symDepth >= maxMarshalSymbolDepth {
+		raiseDeep()
+	}
+	*r.symDepth++
 }
 
 func (r *mReader) mustArray(v object.Value, n int) *object.Array {
