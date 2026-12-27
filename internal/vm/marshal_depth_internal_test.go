@@ -275,12 +275,32 @@ begin
 rescue SystemStackError
   puts "after rescue, past the limit: raised"
 end
+# The same rescue under n open wrapped-symbol lists: the nested load must hand
+# back the n lists it found, not zero. n objsym levels, R as the innermost
+# class name's list value, then m more objsym levels through that object's
+# @a. n + m levels cost 3(n + m) units of 2*$max: 30000 + 13600 load and
+# 30000 + 14000 are refused. Counting the n lists as 0 after the rescue would
+# load the second too (2*44000 + 14000 units).
+class A; end
+def objr(n, m)
+  ("\x04\b" + "oI:\x06A\x06:\x06E" * n + "u:\x06R\x00" + "\x06:\x07@a" +
+   "oI:\x06A\x06:\x06E" * m + "0" + "\x00" * m + "\x00" * (n - 1)).b
+end
+puts "lists after rescue: #{Marshal.load(objr(30000, 13600)).class}"
+begin
+  Marshal.load(objr(30000, 14000))
+  puts "lists after rescue, past the budget: loaded"
+rescue SystemStackError
+  puts "lists after rescue, past the budget: raised"
+end
 `, maxMarshalDepth)
 	got := runAtDepth(t, defaultMaxCallDepth, src)
 	want := `2 nested loads: true
 3 nested loads: SystemStackError
 after rescue: :rescued
-after rescue, past the limit: raised`
+after rescue, past the limit: raised
+lists after rescue: A
+lists after rescue, past the budget: raised`
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
