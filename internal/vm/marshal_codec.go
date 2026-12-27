@@ -4,6 +4,7 @@ import (
 	encbinary "encoding/binary"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	stdtime "time"
@@ -335,13 +336,25 @@ func (d *mDumper) writeExtended(v object.Value) {
 	if len(sc.methods) > 0 || len(sc.ivars) > 0 {
 		raise("TypeError", "singleton can't be dumped")
 	}
-	inc := sc.includes
-	for i := len(inc) - 1; i >= 0; i-- {
-		if inc[i].name == "" {
-			raise("TypeError", "can't dump anonymous class %s", inc[i].ToS())
+	// MRI walks the singleton's superclass chain down to the real class
+	// (marshal.c w_extended): every iclass is written, so a module the
+	// extending module includes comes out too, and a prepend puts its modules
+	// ahead of the singleton's origin iclass, which is written under the real
+	// class's name. ancestorsUntil yields that same order: prepends, the
+	// singleton, then the included modules, each with its own includes.
+	for _, a := range d.vm.ancestorsUntil(sc, sc.super) {
+		name := a.name
+		if a == sc {
+			if len(sc.prepends) == 0 {
+				continue
+			}
+			name = sc.super.name
+		}
+		if name == "" {
+			raise("TypeError", "can't dump anonymous class %s", d.vm.moduleToSStr(a))
 		}
 		d.buf = append(d.buf, 'e')
-		d.writeSymbol(inc[i].name)
+		d.writeSymbol(name)
 	}
 }
 
@@ -995,6 +1008,14 @@ type mReader struct {
 	objs   []object.Value
 	proc   *Proc
 	freeze bool
+	// extmod is MRI's extmod argument of r_object0: the modules named by the
+	// enclosing 'e' records, handed to the NEXT readObject only (which takes
+	// and clears it on entry). Only 'e', 'I' and 'U' pass it on or use it.
+	extmod *[]*RClass
+	// ext is the extmod the current readObject took on entry. The 'e', 'I'
+	// and 'U' readers copy it as their FIRST statement, before any nested
+	// readObject overwrites it.
+	ext *[]*RClass
 }
 
 // marshalLoad decodes a Marshal byte stream into a VM value.
@@ -1082,6 +1103,8 @@ func (r *mReader) readValue() object.Value {
 // eligible to be passed to the load proc (true for everything but symbols and
 // links).
 func (r *mReader) readObject() (object.Value, bool) {
+	r.ext = r.extmod
+	r.extmod = nil
 	tag := r.byte()
 	switch tag {
 	case '0':
@@ -1209,6 +1232,7 @@ func (r *mReader) readHash(withDefault bool) object.Value {
 // every other ivar is set as a real instance variable, and Time's :zone /
 // :offset become its zone.
 func (r *mReader) readIvarWrapped() object.Value {
+	ext := r.ext
 	// MRI's r_object0 passes an `ivp` flag down into the TYPE_USERDEF branch, so
 	// that branch reads its OWN instance variables and only then calls r_entry.
 	// The object therefore takes a HIGHER object-link id than its variables —
@@ -1218,6 +1242,9 @@ func (r *mReader) readIvarWrapped() object.Value {
 		r.pos++
 		return r.readUserDef(true)
 	}
+	// TYPE_IVAR hands its extmod to the wrapped object (r_object0's last
+	// argument); 'u' above ignores it, as MRI's TYPE_USERDEF does.
+	r.extmod = ext
 	base, _ := r.readObject()
 	n := r.long()
 	for i := 0; i < n; i++ {
@@ -1385,18 +1412,78 @@ func (vm *VM) marshalIsException(cls *RClass) bool {
 	return false
 }
 
-// readExtended reads the 'e' container: a module name followed by the object
-// that was singleton-extended with it. The base is re-extended on load. 'e'
-// carries no link id of its own — the wrapped object is what gets registered.
+// readExtended reads the 'e' (TYPE_EXTENDED) container, a port of
+// marshal.c's case (ruby/ruby a704b7cd95 marshal.c:1923). 'e' carries no link
+// id of its own — the wrapped object is what gets registered.
+//
+// A module name is pushed on the extmod stack, which the next object reads
+// with; when it returns, every module still on the stack extends it, the most
+// recently pushed first. A user-marshal object ('U') takes them before its
+// marshal_load and clears the stack, so an extended marshal_load runs.
+//
+// A class name is the real class of an object whose singleton had modules
+// prepended: the dump wrote the prepended modules first, then the class. The
+// object must be a plain instance of exactly that class, and every module on
+// the stack is prepended to its singleton.
 func (r *mReader) readExtended() object.Value {
-	modName := r.readSymbol()
-	mod := r.vm.marshalClass(modName)
-	base, _ := r.readObject()
+	ext := r.ext
+	path := r.readSymbol()
+	m := r.vm.marshalClass(path)
+	if ext == nil {
+		ext = new([]*RClass)
+	}
+	if !m.isModule {
+		v, _ := r.readObject()
+		if real, differs := r.vm.marshalPrependedClass(v, m); differs {
+			raise("ArgumentError", "prepended class %s differs from class %s", path, real)
+		}
+		var sc *RClass
+		var ok bool
+		if mod, isClass := v.(*RClass); isClass {
+			// Only a module reaches here (a class always differs above).
+			sc = mod.metaClass()
+		} else if sc, ok = r.vm.ensureSingleton(v); !ok {
+			raise("TypeError", "can't define singleton")
+		}
+		// rb_prepend_module before r_leave freezes, so no frozen check.
+		for i := len(*ext) - 1; i >= 0; i-- {
+			if !slices.Contains(sc.prepends, (*ext)[i]) {
+				sc.prepends = append(sc.prepends, (*ext)[i])
+			}
+		}
+		*ext = (*ext)[:0]
+		bumpMethodSerial()
+		return v
+	}
+	*ext = append(*ext, m)
+	r.extmod = ext
+	v, _ := r.readObject()
 	// rb_extend_object, not Object#extend: no frozen check (under freeze: true
 	// the base is already frozen here, while MRI extends before r_leave
 	// freezes it) and no `extended` hook, as marshal.c's extmod path.
-	r.vm.extendObject(base, mod)
-	return base
+	for i := len(*ext) - 1; i >= 0; i-- {
+		r.vm.extendObject(v, (*ext)[i])
+	}
+	*ext = (*ext)[:0]
+	return v
+}
+
+// marshalPrependedClass reports whether v is not a plain instance of m —
+// CLASS_OF(v) != m or a singleton — and, when it is not, the name MRI gives
+// (rb_class_name of CLASS_OF(v), which names the real class).
+//
+// A class always has a metaclass in MRI, so CLASS_OF of a class is a
+// singleton and it always differs, even under the path "Class". A module has
+// none until one is needed, so "Module" followed by a plain module loads.
+func (vm *VM) marshalPrependedClass(v object.Value, m *RClass) (string, bool) {
+	if c, ok := v.(*RClass); ok && !c.isModule {
+		return "Class", true
+	}
+	real := vm.classOf(v)
+	if real != m || vm.objSingleton(v) != nil {
+		return real.ToS(), true
+	}
+	return "", false
 }
 
 // readSubclass reads the 'C' container: a user subclass of a built-in value
@@ -1554,6 +1641,7 @@ func (r *mReader) readOldModule() object.Value {
 }
 
 func (r *mReader) readUserMarshal() object.Value {
+	ext := r.ext
 	className := r.readSymbol()
 	// The value carries the same object identity as its marshal_dump payload's
 	// container, so it is registered before the payload is read (matching the
@@ -1575,8 +1663,18 @@ func (r *mReader) readUserMarshal() object.Value {
 	cls := r.vm.marshalPathClass(className)
 	o := &RObject{class: cls, ivars: map[string]object.Value{}}
 	r.register(o)
+	// MRI append_extmod: the extending modules go on before marshal_load, so
+	// one of them may supply it; then rb_ary_clear empties the stack.
+	if ext != nil {
+		for i := len(*ext) - 1; i >= 0; i-- {
+			r.vm.extendObject(o, (*ext)[i])
+		}
+	}
 	val := r.readValue()
 	r.vm.send(o, "marshal_load", []object.Value{val}, nil)
+	if ext != nil {
+		*ext = (*ext)[:0]
+	}
 	return o
 }
 
@@ -1729,35 +1827,48 @@ func (r *mReader) freezeValue(v object.Value) object.Value {
 	return v
 }
 
-// marshalClass resolves a possibly "::"-qualified constant name to a class or
-// module, raising MRI's ArgumentError when it is undefined.
-func (vm *VM) marshalClass(name string) *RClass {
-	segs := strings.Split(strings.TrimPrefix(name, "::"), "::")
-	var cur object.Value
-	for i, seg := range segs {
-		if i == 0 {
-			v, ok := vm.cObject.consts[seg]
-			if !ok {
-				raise("ArgumentError", "undefined class/module %s", name)
+// marshalClass resolves a possibly "::"-qualified constant path to a class or
+// module. It is a port of rb_path_to_class (ruby/ruby a704b7cd95 variable.c:449),
+// the resolver behind every Marshal container that names a class:
+//
+//   - each segment is looked up in the current namespace's OWN table only
+//     (rb_const_search with recurse=FALSE), so String::Kernel is undefined;
+//   - an undefined segment raises ArgumentError naming the path up to the
+//     scan position, which is past the "::" that follows it ("Nope::" for
+//     "Nope::Z", "K::Nope" for "K::Nope"); a lone ':' is undefined too;
+//   - a segment that resolves to anything but a class or module raises
+//     TypeError "<path> does not refer to class/module", before any later
+//     segment is looked at;
+//   - an empty path or one starting with '#' is an anonymous class.
+func (vm *VM) marshalClass(path string) *RClass {
+	if path == "" || path[0] == '#' {
+		raise("ArgumentError", "can't retrieve anonymous class %s", path)
+	}
+	cur := vm.cObject
+	p, pbeg := 0, 0
+	for p < len(path) {
+		for p < len(path) && path[p] != ':' {
+			p++
+		}
+		seg := path[pbeg:p]
+		if p < len(path) {
+			if len(path)-p < 2 || path[p+1] != ':' {
+				raise("ArgumentError", "undefined class/module %s", path[:p])
 			}
-			cur = v
-			continue
+			p += 2
+			pbeg = p
 		}
-		cls, ok := cur.(*RClass)
+		v, ok := cur.consts[seg]
+		if !ok || seg == "" {
+			raise("ArgumentError", "undefined class/module %s", path[:p])
+		}
+		cls, ok := v.(*RClass)
 		if !ok {
-			raise("ArgumentError", "undefined class/module %s", name)
+			raise("TypeError", "%s does not refer to class/module", path)
 		}
-		v, ok := vm.constInAncestors(cls, seg)
-		if !ok {
-			raise("ArgumentError", "undefined class/module %s", name)
-		}
-		cur = v
+		cur = cls
 	}
-	cls, ok := cur.(*RClass)
-	if !ok {
-		raise("ArgumentError", "undefined class/module %s", name)
-	}
-	return cls
+	return cur
 }
 
 // marshalPathClass is MRI's path2class (marshal.c): the name must resolve to a

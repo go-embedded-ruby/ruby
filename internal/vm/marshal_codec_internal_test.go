@@ -76,20 +76,52 @@ func TestMarshalClassErrors(t *testing.T) {
 	if got := vm.marshalClass("String"); got != vm.consts["String"] {
 		t.Fatalf("String lookup failed")
 	}
-	// First segment resolves to a non-class constant.
 	vm.cObject.consts["MConst"] = object.Integer(1)
-	expectMarshalRaise(t, "ArgumentError", "undefined class/module MConst::Foo", func() {
-		vm.marshalClass("MConst::Foo")
-	})
-	// Middle segment undefined under a real class.
-	expectMarshalRaise(t, "ArgumentError", "undefined class/module String::Nope", func() {
-		vm.marshalClass("String::Nope")
-	})
-	// A constant that exists but is not a class/module.
 	vm.cObject.consts["MNum"] = object.Integer(7)
-	expectMarshalRaise(t, "ArgumentError", "undefined class/module MNum", func() {
-		vm.marshalClass("MNum")
-	})
+	// Expected messages come from MRI 4.0.10 (rb_path_to_class).
+	for _, c := range []struct{ path, class, msg string }{
+		// A non-class segment is a TypeError naming the FULL path, before any
+		// later segment is looked at.
+		{"MConst::Foo", "TypeError", "MConst::Foo does not refer to class/module"},
+		{"MNum", "TypeError", "MNum does not refer to class/module"},
+		// An undefined segment names the path up to the scan position, which
+		// is past the "::" that follows it.
+		{"String::Nope", "ArgumentError", "undefined class/module String::Nope"},
+		{"Nope::Z", "ArgumentError", "undefined class/module Nope::"},
+		// Own table only: Kernel is reachable from String, not defined in it.
+		{"String::Kernel", "ArgumentError", "undefined class/module String::Kernel"},
+		// A lone ':' and a leading "::" (empty first segment).
+		{"String:Z", "ArgumentError", "undefined class/module String"},
+		{"::String", "ArgumentError", "undefined class/module ::"},
+		{"", "ArgumentError", "can't retrieve anonymous class "},
+		{"#<Class:0x1>", "ArgumentError", "can't retrieve anonymous class #<Class:0x1>"},
+	} {
+		expectMarshalRaiseExact(t, c.class, c.msg, func() { vm.marshalClass(c.path) })
+	}
+	// A trailing "::" ends the scan: MRI resolves "String::" to String.
+	if got := vm.marshalClass("String::"); got != vm.consts["String"] {
+		t.Fatalf(`"String::" lookup = %v, want String`, got)
+	}
+	if got := vm.marshalClass("Comparable"); !got.isModule {
+		t.Fatalf("Comparable lookup = %v, want the module", got)
+	}
+}
+
+// expectMarshalRaiseExact is expectMarshalRaise with an exact message, for the
+// messages whose prefix is itself a valid shorter message.
+func expectMarshalRaiseExact(t *testing.T, class, want string, fn func()) {
+	t.Helper()
+	defer func() {
+		r := recover()
+		re, ok := r.(RubyError)
+		if !ok {
+			t.Fatalf("expected RubyError %s %q, got %v", class, want, r)
+		}
+		if re.Class != class || re.Message != want {
+			t.Fatalf("got %s:%q, want %s:%q", re.Class, re.Message, class, want)
+		}
+	}()
+	fn()
 }
 
 // TestMarshalBigIntTypeError covers marshalBigInt's non-integer branch.
