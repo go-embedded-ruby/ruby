@@ -554,12 +554,21 @@ JRuby**):
   symbol/object-link tables (shared objects and cycles round-trip). Runs on the
   standalone pure-Go
   [go-ruby-marshal](https://github.com/go-ruby-marshal/marshal) engine, so the
-  build stays **CGO=0**. `Marshal.load` refuses a stream nested deeper than
-  65536 records (2¹⁸ for `I`-wrapped symbol keys) with a rescuable
-  `SystemStackError` "stack level too deep". The limits sit just above the
-  deepest stream MRI 4.0.10 loads before it overflows its C stack. Without a
-  limit, a hostile stream would kill the host with Go's unrecoverable stack
-  overflow (v0.10.5).
+  build stays **CGO=0**. Since v0.10.5, `Marshal.load` refuses a stream
+  nested too deeply, and raises a rescuable `SystemStackError` "stack level too
+  deep" instead of letting Go's unrecoverable stack overflow kill the host. MRI
+  has no explicit limit and runs out of C stack instead. The limits are set
+  against MRI 4.0.10:
+
+  | What is nested | rbgo refuses at | MRI 4.0.10 raises at |
+  |---|---|---|
+  | records | 65536 | 60000 |
+  | records reached through an `I`-wrapped symbol's ivar list | 43690 | 38000 |
+  | `I`-wrapped symbol keys | 2¹⁸ | 135000 |
+
+  So every stream MRI loads also loads here. The depth is counted per fiber, and
+  a `Marshal.load` called from a `marshal_load` inside another load adds to the
+  outer load's count.
 - **File & Random:** **`File`** — path helpers (`basename`/`dirname`/`extname`/
   `join`/`split`/`expand_path`) and filesystem ops (`read`/`write`/`exist?`/
   `file?`/`directory?`/`size`/`delete`), raising `Errno::ENOENT` for missing
